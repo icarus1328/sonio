@@ -1,0 +1,185 @@
+"""Creating, importing and reading projects and their workspaces."""
+
+import re
+import subprocess
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import select
+
+from aep.config import Settings
+from aep.database.models import Project, new_id, utcnow
+from aep.database.session import Database
+from aep.domain.errors import AepError, InvalidInputError, NotFoundError
+from aep.execution.broker import ExecutionBroker
+from aep.execution.paths import PROTECTED, is_secret, resolve_in_workspace
+from aep.execution.run_folder import remove_tree
+from aep.git_integration.repository import GitError, GitRepository
+from aep.observability.events import EventLog, Scope
+from aep.project_management.sources import Source, parse_sources
+from aep.testing.toolchains import detect_toolchain
+
+_MAX_VIEW_BYTES = 400_000
+_EXCLUDES = "\n# Added by Sonio\n.aep/\n.venv/\n__pycache__/\n_aep_*.py\n"
+
+
+def _copy(source: Source, target: Path) -> GitRepository:
+    if source.remote:
+        repo = GitRepository.download(source.address, source.branch, target)
+    else:
+        repo = GitRepository.clone(Path(source.address), target)
+    try:
+        repo.head()
+    except GitError as exc:
+        raise InvalidInputError(f"{source.location} contains no commits yet.") from exc
+    return repo
+
+
+def _origin(source: Source, repo: GitRepository, folder: str) -> dict[str, Any]:
+    """What is remembered about a repository, so that everybody can see which state was copied."""
+    return {
+        "location": source.location,
+        "folder": folder,
+        "branch": repo.current_branch(),
+        "commit": repo.head(),
+        "python": any(f.endswith(".py") for f in repo.tracked_files()),
+    }
+
+
+class ProjectService:
+    def __init__(self, settings: Settings, db: Database, events: EventLog, broker: ExecutionBroker) -> None:
+        self._settings = settings
+        self._db = db
+        self._events = events
+        self._broker = broker
+
+    def workspace(self, project: Project) -> Path:
+        return self._settings.projects_dir / project.slug
+
+    def get(self, project_id: str) -> Project:
+        with self._db.session() as s:
+            project = s.get(Project, project_id)
+        if project is None:
+            raise NotFoundError("This project does not exist.")
+        return project
+
+    def all_projects(self) -> list[Project]:
+        with self._db.session() as s:
+            query = select(Project).where(Project.archived_at.is_(None)).order_by(Project.created_at.desc())
+            return list(s.scalars(query))
+
+    def create(self, name: str, objective: str = "", sources: list[tuple[str, str]] | None = None) -> Project:
+        """Create a project: empty, as a copy of one repository, or of several, each in its own folder.
+
+        `sources` are pairs of a GitHub link or local folder, and a wished folder name, which can be empty.
+        """
+        name = name.strip()
+        if not name:
+            raise InvalidInputError("The project needs a name.")
+        parsed = parse_sources(sources or [])
+        root = self._settings.projects_dir.resolve()
+        if any(not s.remote and Path(s.address).is_relative_to(root) for s in parsed):
+            raise InvalidInputError("That folder is already a platform workspace.")
+        project_id = new_id()
+        base = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:40] or "project"
+        slug = f"{base}-{project_id[:6]}"
+        workspace = self._settings.projects_dir / slug
+        self._settings.projects_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            if parsed:
+                repo, origins = self._import(parsed, workspace, name)
+            else:
+                workspace.mkdir()
+                repo, origins = GitRepository(workspace), []
+                repo.init("main")
+                (workspace / "README.md").write_text(f"# {name}\n\n{objective}".rstrip() + "\n", "utf-8", newline="\n")
+                repo.commit_all("Create project")
+            # info/exclude keeps platform files out of commits without editing the project's own .gitignore.
+            exclude = workspace / ".git" / "info" / "exclude"
+            exclude.parent.mkdir(exist_ok=True)
+            with exclude.open("a", encoding="utf-8", newline="\n") as f:
+                f.write(_EXCLUDES)
+            self._broker.prepare_workspace(workspace)
+            toolchain = detect_toolchain(workspace) if parsed else None
+            project = Project(
+                id=project_id,
+                name=name,
+                slug=slug,
+                objective=objective,
+                origin="imported" if parsed else "new",
+                sources=origins,
+                base_branch=repo.current_branch(),
+                toolchain=toolchain.name if toolchain else None,
+            )
+            with self._db.session() as s:
+                s.add(project)
+                s.flush()
+                verb = "Imported" if parsed else "Created"
+                self._events.emit("project.created", f"{verb} {name}", Scope(project_id=project_id), session=s)
+        except (AepError, OSError, subprocess.SubprocessError):
+            remove_tree(workspace)  # created by this call, so safe to remove
+            raise
+        return project
+
+    def _import(self, sources: list[Source], workspace: Path, name: str) -> tuple[GitRepository, list[dict[str, Any]]]:
+        if len(sources) == 1:
+            repo = _copy(sources[0], workspace)
+            origins = [_origin(sources[0], repo, "")]
+        else:
+            # Outside the projects folder, where an interrupted import would look like a project.
+            with tempfile.TemporaryDirectory(prefix="sonio-import-", ignore_cleanup_errors=True) as folder:
+                targets = [Path(folder) / str(n) for n in range(len(sources))]
+                with ThreadPoolExecutor(4, "clone") as pool:
+                    copies = list(pool.map(_copy, sources, targets))
+                origins = [_origin(s, c, s.folder) for s, c in zip(sources, copies, strict=True)]
+                workspace.mkdir()
+                repo = GitRepository(workspace)
+                repo.init("main")
+                parts = "\n".join(f"- `{s.folder}`: {s.location}" for s in sources)
+                (workspace / "README.md").write_text(f"# {name}\n\nConsists of:\n\n{parts}\n", "utf-8", newline="\n")
+                repo.commit_all("Create project")
+                for source, copy in zip(sources, copies, strict=True):
+                    repo.add_repository(copy.path, source.folder, f"Add {source.location} as {source.folder}")
+        if not any(o["python"] for o in origins):
+            raise InvalidInputError(
+                "There is no Python code in what you want to import. Agents can only write and test Python so far."
+            )
+        return repo, origins
+
+    def archive(self, project_id: str) -> None:
+        """Hide a project. Its files stay on disk."""
+        with self._db.session() as s:
+            project = s.get(Project, project_id)
+            if project is None:
+                raise NotFoundError("This project does not exist.")
+            project.archived_at = utcnow()
+            self._events.emit("project.archived", f"Archived {project.name}", Scope(project_id=project_id), session=s)
+
+    def update_settings(self, project_id: str, changes: dict[str, Any]) -> Project:
+        with self._db.session() as s:
+            project = s.get(Project, project_id)
+            if project is None:
+                raise NotFoundError("This project does not exist.")
+            project.settings = {**project.settings, **changes}
+            return project
+
+    def files(self, project_id: str) -> list[dict[str, Any]]:
+        workspace = self.workspace(self.get(project_id))
+        tracked = GitRepository(workspace).tracked_files()
+        return [
+            {"path": f, "size": (workspace / f).stat().st_size}
+            for f in tracked
+            if not is_secret(Path(f).name) and not set(Path(f).parts) & PROTECTED
+        ]
+
+    def read_file(self, project_id: str, path: str) -> dict[str, Any]:
+        target = resolve_in_workspace(self.workspace(self.get(project_id)), path)
+        if not target.is_file():
+            raise NotFoundError(f"{path} does not exist.")
+        raw = target.read_bytes()[: _MAX_VIEW_BYTES + 1]
+        if b"\0" in raw[:8000]:
+            return {"path": path, "binary": True, "content": "", "truncated": False}
+        content = raw[:_MAX_VIEW_BYTES].decode("utf-8", errors="replace")
+        return {"path": path, "binary": False, "content": content, "truncated": len(raw) > _MAX_VIEW_BYTES}

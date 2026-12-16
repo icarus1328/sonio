@@ -1,0 +1,33 @@
+# Secrets and machine-local state
+.env
+.env.*
+!.env.example
+/database/pgdata/
+/database/*.log
+/logs/
+/runs/
+/uploads/
+/secrets/
+/tools/
+/projects/
+# Python
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+# Node
+node_modules/
+.next/
+*.tsbuildinfo
+test-results/
+playwright-report/
+# Model weights are never committed
+*.gguf
+*.safetensors
+/frontend/.next-e2e/
+# Settings of editors and assistants
+/.claude/

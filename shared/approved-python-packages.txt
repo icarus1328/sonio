@@ -1,0 +1,25 @@
+# Packages that may be installed into generated projects without asking.
+# Anything else pauses the workflow for approval. Only prebuilt wheels are installed.
+pytest
+fastapi
+uvicorn
+httpx
+pydantic
+pydantic-settings
+sqlalchemy
+alembic
+psycopg
+psycopg-binary
+flask
+jinja2
+requests
+click
+typer
+rich
+python-dateutil
+python-multipart
+pyyaml
+numpy
+pandas
+openpyxl
+hypothesis

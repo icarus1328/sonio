@@ -1,0 +1,273 @@
+"""The tools an agent can call. Every call is checked against the permissions of that particular run."""
+
+import ast
+import fnmatch
+import re
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from aep.domain.errors import OperationCancelled, PolicyViolationError
+from aep.execution.paths import PROTECTED, is_secret, resolve_in_workspace
+from aep.git_integration.repository import GitRepository
+from aep.model_runtime.types import ToolSpec
+
+_MAX_READ_CHARS = 16_000
+_MAX_WRITE_CHARS = 200_000
+_MAX_MATCHES = 40
+_MAX_EARLY_FINISHES = 2
+SCRATCH_SCRIPT = "_aep_scratch.py"
+
+
+def _spec(name: str, description: str, **properties: str) -> ToolSpec:
+    schema = {
+        "type": "object",
+        "properties": {k: {"type": "string", "description": v} for k, v in properties.items()},
+        "required": list(properties),
+    }
+    return ToolSpec(name, description, schema)
+
+
+SPECS = {
+    s.name: s
+    for s in [
+        _spec("list_files", "List all files in the project."),
+        _spec("read_file", "Read a text file.", path="File path from the project root"),
+        _spec("search_text", "Find lines containing some text, in all files.", text="Text to find, not a pattern"),
+        _spec(
+            "write_file",
+            "Create a file or replace its whole content.",
+            path="File path from the project root",
+            content="The complete new content of the file",
+        ),
+        _spec(
+            "replace_in_file",
+            "Replace one exact piece of text in a file. Use it for small changes.",
+            path="File path from the project root",
+            old_text="Exact existing text, including indentation. It must occur exactly once",
+            new_text="The text to put in its place",
+        ),
+        _spec(
+            "run_python",
+            "Run a short Python script in the project root and return what it prints. Use it to calculate expected "
+            "values and to see what code really does, instead of working things out in your head. It runs in a "
+            "temporary copy of the project: changes it makes to files are discarded.",
+            code="The script. Print what you want to know",
+        ),
+        _spec("run_tests", "Compile the project and run its tests. Returns the real output."),
+        _spec("finish", "Report that the task is done.", summary="What you did, in one or two sentences"),
+    ]
+}
+
+
+@dataclass(frozen=True)
+class ToolResult:
+    ok: bool
+    text: str
+    finished: bool = False
+
+
+@dataclass(frozen=True)
+class Permissions:
+    tools: frozenset[str]
+    write: tuple[str, ...]  # exact paths or globs; ** also matches across directories
+
+    def may_write(self, path: str) -> bool:
+        return any(path == p or fnmatch.fnmatchcase(path, p.replace("**", "*")) for p in self.write)
+
+
+@dataclass(frozen=True)
+class Actions:
+    """What the tools that run something are connected to."""
+
+    run_tests: Callable[[], ToolResult]
+    run_script: Callable[[str], ToolResult]  # takes the name of a script in the project root
+    check_finish: Callable[[], str | None] = lambda: None  # always refuses
+    check_quality: Callable[[], str | None] = lambda: None  # refuses a limited number of times
+
+
+class Toolbox:
+    def __init__(self, workspace: Path, permissions: Permissions, actions: Actions) -> None:
+        self._workspace = workspace
+        self._permissions = permissions
+        self._actions = actions
+        self._unchanged_result: ToolResult | None = None
+        self._early_finishes = {"checks": 0, "quality": 0}
+
+    @property
+    def specs(self) -> list[ToolSpec]:
+        return [spec for name, spec in SPECS.items() if name in self._permissions.tools]
+
+    def execute(self, name: str, arguments: dict[str, Any]) -> ToolResult:
+        """Run one tool call. Problems the model can fix are returned to it, not raised."""
+        if name not in SPECS or name not in self._permissions.tools:
+            return ToolResult(False, f"There is no tool '{name}'. Available: {', '.join(s.name for s in self.specs)}.")
+        required = SPECS[name].parameters["required"]
+        missing = [k for k in required if not isinstance(arguments.get(k), str)]
+        if missing:
+            return ToolResult(False, f"{name} needs these text arguments: {', '.join(missing)}.")
+        try:
+            return getattr(self, f"_{name}")(**{k: arguments[k] for k in required})
+        except PolicyViolationError as exc:
+            return ToolResult(False, exc.message)
+        except OperationCancelled:
+            raise
+        except (OSError, UnicodeError) as exc:
+            return ToolResult(False, f"{type(exc).__name__}: {exc}")
+
+    def _files(self) -> list[str]:
+        files = GitRepository(self._workspace).tracked_files()
+        return [f for f in files if not set(Path(f).parts) & PROTECTED and not is_secret(Path(f).name)]
+
+    def _relative(self, target: Path) -> str:
+        return target.relative_to(Path(self._workspace).resolve()).as_posix()
+
+    def _list_files(self) -> ToolResult:
+        files = self._files()
+        more = f"\n... and {len(files) - 400} more" if len(files) > 400 else ""
+        return ToolResult(True, "\n".join(files[:400]) + more if files else "The project has no files.")
+
+    def _read_file(self, path: str) -> ToolResult:
+        target = resolve_in_workspace(self._workspace, path)
+        if not target.is_file():
+            return ToolResult(False, f"{path} does not exist.")
+        text = target.read_text("utf-8")
+        if len(text) > _MAX_READ_CHARS:
+            text = f"{text[:_MAX_READ_CHARS]}\n... [file continues, {len(text)} characters in total]"
+        return ToolResult(True, text or "(the file is empty)")
+
+    def _search_text(self, text: str) -> ToolResult:
+        if not text.strip():
+            return ToolResult(False, "The search text is empty.")
+        matches = []
+        for file in self._files():
+            path = self._workspace / file
+            if path.stat().st_size > 1_000_000:
+                continue
+            for number, line in enumerate(path.read_text("utf-8", errors="replace").splitlines(), 1):
+                if text in line:
+                    matches.append(f"{file}:{number}: {line.strip()[:200]}")
+                    if len(matches) >= _MAX_MATCHES:
+                        return ToolResult(True, "\n".join([*matches, "... more matches omitted"]))
+        return ToolResult(True, "\n".join(matches) or "No matches.")
+
+    def _check_write(self, path: str) -> tuple[Path, str]:
+        target = resolve_in_workspace(self._workspace, path)
+        relative = self._relative(target)
+        if not self._permissions.may_write(relative):
+            allowed = ", ".join(self._permissions.write)
+            raise PolicyViolationError(f"You may not change {relative}. You may change: {allowed}.")
+        return target, relative
+
+    def _write_file(self, path: str, content: str) -> ToolResult:
+        target, relative = self._check_write(path)
+        if len(content) > _MAX_WRITE_CHARS:
+            return ToolResult(False, "The content is too long. Split it into smaller files.")
+        if not content.strip() and not relative.endswith("__init__.py"):
+            return ToolResult(False, "The content is empty.")
+        return self._store(target, relative, strip_code_fence(content))
+
+    def _replace_in_file(self, path: str, old_text: str, new_text: str) -> ToolResult:
+        target, relative = self._check_write(path)
+        if not target.is_file():
+            return ToolResult(False, f"{relative} does not exist. Use write_file to create it.")
+        text = target.read_text("utf-8")
+        count = text.count(old_text) if old_text else 0
+        if count != 1:
+            hint = "Read the file and copy the text exactly, or use write_file."
+            found = "does not occur" if count == 0 else f"occurs {count} times"
+            return ToolResult(False, f"old_text {found} in {relative}. {hint}")
+        return self._store(target, relative, text.replace(old_text, new_text))
+
+    def _store(self, target: Path, relative: str, content: str) -> ToolResult:
+        self._unchanged_result = None
+        note = ""
+        if relative.endswith(".py") and (tidy := without_patch_remains(content)):
+            content, note = tidy, " Stray patch markers were removed."
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content if content.endswith("\n") or not content else content + "\n", "utf-8", newline="\n")
+        if relative.endswith(".py"):
+            try:
+                ast.parse(content)
+            except SyntaxError as exc:
+                line = (content.splitlines() or [""])[min(exc.lineno or 1, content.count("\n") + 1) - 1]
+                where = f"{relative} was saved but has a syntax error on line {exc.lineno}: {exc.msg}"
+                return ToolResult(False, f"{where}\nThat line is: {line.strip()[:200]}")
+        return ToolResult(True, f"Saved {relative} ({content.count(chr(10)) + 1} lines).{note}")
+
+    def _run_tests(self) -> ToolResult:
+        if self._unchanged_result:
+            note = "No file has changed since the last test run, so the result is the same. Change something first."
+            return ToolResult(self._unchanged_result.ok, f"{note}\n\n{self._unchanged_result.text}")
+        self._unchanged_result = self._actions.run_tests()
+        return self._unchanged_result
+
+    def _run_python(self, code: str) -> ToolResult:
+        # A workspace file, so that it runs under the same isolation and can import the project.
+        script = self._workspace / SCRATCH_SCRIPT
+        script.write_text(strip_code_fence(code), "utf-8", newline="\n")
+        try:
+            return self._actions.run_script(SCRATCH_SCRIPT)
+        finally:
+            script.unlink(missing_ok=True)
+
+    def _finish(self, summary: str) -> ToolResult:
+        problem = self._actions.check_finish()
+        if problem:
+            return ToolResult(False, f"Not finished: {problem}")
+        if "run_tests" in self._permissions.tools:
+            result = self._unchanged_result or self._run_tests()
+            if not result.ok and self._refuse("checks"):
+                advice = (
+                    "Fix the cause first. Only if the remaining failure is a real defect in files you may not change, "
+                    "call finish again and describe that defect."
+                )
+                return ToolResult(False, f"Not finished: checks fail. {advice}\n\n{result.text}")
+            if (careless := self._actions.check_quality()) and self._refuse("quality"):
+                return ToolResult(False, f"Not finished yet: {careless}.")
+        return ToolResult(True, summary.strip()[:2000] or "Done.", finished=True)
+
+    def _refuse(self, reason: str) -> bool:
+        """Objections that the agent may overrule by insisting."""
+        self._early_finishes[reason] += 1
+        return self._early_finishes[reason] <= _MAX_EARLY_FINISHES
+
+
+_PATCH_LINE = re.compile(r"\+?\*\*\* ?\w.*")  # never valid as a line of code of its own
+
+
+def without_patch_remains(content: str) -> str | None:
+    """Some models are trained to write patches and leave parts of that format in a Python file.
+
+    Returns a repaired text only if the original is not valid Python and the repaired one is.
+    """
+
+    def valid(text: str) -> bool:
+        try:
+            ast.parse(text)
+        except (SyntaxError, ValueError):
+            return False
+        return True
+
+    if valid(content):
+        return None
+    lines = [line for line in content.splitlines() if not _PATCH_LINE.fullmatch(line.strip())]
+    while lines and not lines[-1].strip():
+        lines.pop()
+    added = [line.removeprefix("+") for line in lines]
+    for candidate in (lines, lines[:-1], added, added[:-1]):
+        # Only a last line that closes nothing may be dropped, never code.
+        dropped = candidate in (lines[:-1], added[:-1])
+        if dropped and (not lines or lines[-1].strip("+ ") not in {'"""', "'''", "}", "```", "EOF"}):
+            continue
+        text = "\n".join(candidate) + "\n"
+        if text.strip() and valid(text):
+            return text
+    return None
+
+
+def strip_code_fence(content: str) -> str:
+    """Models sometimes wrap file content in a Markdown fence."""
+    match = re.fullmatch(r"\s*```[\w+-]*\n(.*?)\n?```\s*", content, re.DOTALL)
+    return match[1] if match else content

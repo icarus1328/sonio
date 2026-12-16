@@ -1,0 +1,341 @@
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, test, vi } from "vitest";
+import RequirementGenerator from "@/app/requirements/page";
+import { CloudModels } from "@/components/CloudModels";
+import { ModelLibrary } from "@/components/ModelLibrary";
+import { NewWork } from "@/components/NewWork";
+import { splitDiff } from "@/components/workspace/Code";
+import { Timeline } from "@/components/workspace/Timeline";
+import { Agents } from "@/components/workspace/Execution";
+import { ApprovalCard, Criteria, Phases } from "@/components/workspace/Overview";
+import { criticalPath, duration, phaseIndex, tone, unwrap, words } from "@/lib/format";
+import type { RequirementMessage, Task, WorkflowDetail } from "@/lib/types";
+
+const push = vi.fn();
+let query = "";
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push }), useSearchParams: () => new URLSearchParams(query) }));
+
+const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+const fetchMock = vi.fn();
+beforeEach(() => {
+  fetchMock.mockReset();
+  push.mockReset();
+  vi.stubGlobal("fetch", fetchMock);
+});
+
+const workflow = (over: Partial<WorkflowDetail>) =>
+  ({ status: "RUNNING", stage: "repair", criteria: [], ...over }) as WorkflowDetail;
+
+test("a cloud provider is connected in a pop-up and its models are chosen there", async () => {
+  let connected = false;
+  const provider = () => ({
+    id: "openai", name: "OpenAI", models: "GPT", key_page: "https://platform.openai.com/api-keys", needs_url: false, url: "",
+    connected, key_hint: connected ? "…WXYZ" : "", chosen: 0, problem: null,
+  });
+  const offered = [
+    { ref: "big", chosen: false, tools: true, max_context: 400000 },
+    { ref: "plain", chosen: false, tools: false, max_context: null },
+  ];
+  fetchMock.mockImplementation(async (url: string, request: RequestInit) => {
+    if (url.endsWith("/cloud")) return reply([provider()]);
+    if (url.endsWith("/models")) return reply({ ok: true });
+    if (String(request.body).includes("wrong")) return reply({ error: { message: "OpenAI rejected the API key." } }, 502);
+    connected = true;
+    return reply(offered);
+  });
+  const changed = vi.fn();
+  render(<CloudModels onChanged={changed} />);
+  await userEvent.click(await screen.findByRole("button", { name: /OpenAI/ }));
+  expect(screen.getByRole("dialog", { name: "Connect OpenAI" })).toBeVisible();
+  expect(screen.getByText(/send your requests, project code/)).toBeVisible();
+  const field = screen.getByLabelText("API key");
+  expect(field).toHaveAttribute("type", "password");
+  expect(field).toHaveFocus();
+  await userEvent.type(field, "wrong");
+  await userEvent.click(screen.getByRole("button", { name: "Check and save" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("rejected the API key");
+  await userEvent.clear(field);
+  await userEvent.type(field, "good");
+  await userEvent.click(screen.getByRole("button", { name: "Check and save" }));
+  expect(await screen.findByRole("checkbox", { name: /plain/ })).toBeDisabled(); // agents need tools
+  await userEvent.click(screen.getByRole("checkbox", { name: /big/ }));
+  await userEvent.click(screen.getByRole("button", { name: "Use 1 model" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  const last = fetchMock.mock.calls.find(([url]) => url.endsWith("/cloud/openai/models"))!;
+  expect(JSON.parse(last[1].body)).toEqual({ models: ["big"] });
+  expect(changed).toHaveBeenCalled();
+});
+
+test("the library shows what runs here, downloads a model and reports progress", async () => {
+  const model = (name: string, placement: string, abilities = ["tools"]) => ({
+    name, description: `About ${name}`, abilities, sizes: [{ label: "8b", placement }], pulls: "1M", updated: null, installed: false,
+  });
+  const library = {
+    models: [model("fits", "gpu"), model("huge", "too_large"), model("chatty", "gpu", [])],
+    machine: { gpu: "GPU", gpu_mb: 16384, ram_mb: 65536, ram_free_mb: 30000, disk_free: 5e10 },
+    runtime: { ok: true, detail: "" },
+  };
+  const variant = {
+    ref: "fits:8b", bytes: 5.2e9, context: "40K", inputs: "Text", main: true, installed: false, outdated: false,
+    fit: { placement: "gpu", message: "Fits." },
+  };
+  let downloads: unknown[] = [];
+  fetchMock.mockImplementation(async (url: string, request: RequestInit) => {
+    if (url.endsWith("/library")) return reply(library);
+    if (url.endsWith("/library/fits")) return reply([variant]);
+    if (request.method === "POST") downloads = [{ ref: "fits:8b", total: 5.2e9, done: 1.3e9, status: "downloading", detail: "" }];
+    return reply(downloads);
+  });
+  render(<ModelLibrary installed={1} onChanged={vi.fn()} />);
+  await userEvent.click(await screen.findByRole("button", { name: /fits.*Runs well/ }));
+  expect(screen.queryByRole("button", { name: /huge/ })).toBeNull(); // hidden until asked for
+  expect(screen.queryByRole("button", { name: /chatty/ })).toBeNull();
+  await userEvent.click(await screen.findByRole("button", { name: "Download" }));
+  expect(JSON.parse(fetchMock.mock.calls.find(([, r]) => r.method === "POST")![1].body)).toEqual({ model: "fits:8b" });
+  expect(await screen.findByText("1.3 GB of 5.2 GB")).toBeVisible();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await userEvent.click(screen.getByLabelText("Runs on this computer"));
+  expect(screen.getByRole("button", { name: /huge.*Too large/ })).toBeVisible();
+});
+
+test("formatting", () => {
+  expect(words("AWAITING_APPROVAL")).toBe("Awaiting approval");
+  expect([duration(900), duration(1500), duration(125_000), duration(3_900_000)]).toEqual(["900 ms", "1.5 s", "2 min 5 s", "1 h 5 min"]);
+});
+
+test("wrapped instructions are joined, lists and paragraphs stay", () => {
+  expect(unwrap("Do this\nnow.\n- one\n  more\n- two\n\nNext\npart\n")).toBe("Do this now.\n- one more\n- two\n\nNext part");
+});
+
+test("an unverified result never looks good", () => {
+  for (const status of ["NOT_VERIFIED", "PARTIALLY_VERIFIED", "FAILED", "BLOCKED", "SOMETHING_NEW"]) {
+    expect(tone(status)).not.toBe("good");
+  }
+});
+
+test("phases follow the recorded stage", () => {
+  expect(phaseIndex({ stage: "repair", status: "RUNNING" })).toBe(2);
+  render(<Phases workflow={workflow({})} />);
+  expect(screen.getByText("Build")).toHaveAttribute("aria-current", "step");
+  expect(screen.getByText("Repairing a failure")).toBeInTheDocument();
+});
+
+test("critical path is the longest dependency chain", () => {
+  const task = (id: string, number: number, depends_on: string[]) => ({ id, number, depends_on }) as Task;
+  const path = criticalPath([task("a", 1, []), task("b", 2, ["a"]), task("c", 3, []), task("d", 4, ["b", "c"])]);
+  expect([...path]).toEqual(["a", "b", "d"]);
+});
+
+test("criteria show their evidence", () => {
+  const criteria = [{ id: "1", requirement_id: "r", number: 1, statement: "Adds", status: "FAILED" as const, evidence: "Failed: test_ac_1" }];
+  render(<Criteria workflow={workflow({ criteria })} />);
+  expect(screen.getByText("Failed: test_ac_1")).toBeInTheDocument();
+  expect(screen.getByText("Failed")).toHaveAttribute("data-tone", "bad");
+});
+
+test("diffs are split by file", () => {
+  const diff = "diff --git a/x.py b/x.py\nnew file\n--- /dev/null\n+++ b/x.py\n@@ -0,0 +1 @@\n+a\ndiff --git a/y b/y\nBinary files differ\n";
+  expect([...splitDiff(diff)]).toEqual([["x.py", ["@@ -0,0 +1 @@", "+a"]], ["y", []]]);
+});
+
+test("starting work creates the project, then the workflow", async () => {
+  fetchMock.mockImplementation(async () => reply({ id: "p1" }));
+  render(<NewWork />);
+  await userEvent.type(screen.getByLabelText("Project name"), "Demo");
+  await userEvent.type(screen.getByLabelText("What should be built?"), "Build a small calculator");
+  await userEvent.click(screen.getByLabelText("Ask me to approve the plan before coding"));
+  await userEvent.click(screen.getByRole("button", { name: "Start work" }));
+  await waitFor(() => expect(push).toHaveBeenCalledWith("/projects/p1"));
+  expect(fetchMock.mock.calls.map((c) => `${c[1].method} ${new URL(c[0]).pathname}`)).toEqual([
+    "POST /api/projects", "PATCH /api/projects/p1/settings", "POST /api/projects/p1/workflows",
+  ]);
+});
+
+test("a project can consist of several repositories", async () => {
+  const user = userEvent.setup();
+  let body: { sources: unknown } | null = null;
+  fetchMock.mockImplementation(async (_: string, init?: RequestInit) => {
+    body ??= JSON.parse(String(init?.body));
+    return reply({ id: "p1" }, 201);
+  });
+  render(<NewWork />);
+  await user.click(screen.getByLabelText("Existing repositories"));
+  expect(screen.queryByLabelText("Folder in the project")).toBeNull(); // pointless for a single one
+  await user.click(screen.getByRole("button", { name: "Add another repository" }));
+  await user.click(screen.getByRole("button", { name: "Add another repository" }));
+  await user.click(screen.getByRole("button", { name: "Remove repository 2" }));
+  const [first, second] = screen.getAllByLabelText("GitHub link or folder");
+  await user.type(first!, "https://github.com/o/shop-api");
+  await user.type(second!, "https://github.com/o/shop-site");
+  await user.type(screen.getAllByLabelText("Folder in the project")[0]!, "backend");
+  await user.type(screen.getByLabelText("Project name"), "Shop");
+  await user.type(screen.getByLabelText("What should change?"), "Add a discount code");
+  await user.click(screen.getByRole("button", { name: "Start work" }));
+  await waitFor(() => expect(push).toHaveBeenCalledWith("/projects/p1"));
+  expect(body!.sources).toEqual([
+    { location: "https://github.com/o/shop-api", folder: "backend" },
+    { location: "https://github.com/o/shop-site", folder: "" },
+  ]);
+});
+
+test("a rejected repository shows the reason and stays on the page", async () => {
+  fetchMock.mockImplementation(async () => reply({ error: { message: "That folder is not the root of a Git repository." } }, 422));
+  render(<NewWork />);
+  await userEvent.click(screen.getByLabelText("Existing repositories"));
+  await userEvent.type(screen.getByLabelText("Project name"), "Demo");
+  await userEvent.type(screen.getByLabelText("GitHub link or folder"), "D:\\x");
+  await userEvent.type(screen.getByLabelText("What should change?"), "Fix the broken parser");
+  await userEvent.click(screen.getByRole("button", { name: "Start work" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("not the root of a Git repository");
+  expect(push).not.toHaveBeenCalled();
+});
+
+test("a run shows the skill that it used", () => {
+  const run = {
+    id: "r1", role: "qa_engineer", purpose: "Test it", status: "FINISHED", model_ref: "m", summary: null, error: null, inference_calls: 1,
+    prompt_tokens: 1, completion_tokens: 2, inference_ms: 3, created_at: "2026-01-01T00:00:00Z", finished_at: null,
+  };
+  render(<Agents workflow={workflow({ agent_runs: [{ ...run, skills: ["systematic-debugging"] }, { ...run, id: "r2", skills: [] }] })} />);
+  expect(screen.getAllByText(/model calls/).map((e) => e.textContent?.includes("skill systematic-debugging"))).toEqual([false, true]);
+});
+
+const requirement: RequirementMessage = {
+  id: "m2", chat_id: "c1", role: "assistant", status: "DONE", stage: null, text: "# Badge log\n", error: null, attachments: [],
+  document: {
+    reply: "Here it is.", title: "Badge log", overview: "Records visitors.", edge_cases: [], requirements: ["System MUST log"], entities: [],
+    stories: [{ title: "Sign in", priority: "P1", journey: "The desk signs somebody in.", scenarios: [{ given: "a", when: "b", then: "c" }] }],
+    success: ["Fast"], assumptions: [], questions: [{ question: "Who may see it?", options: ["Desk", "All"], assumed: "Only the desk" }],
+  },
+};
+
+describe("requirement generator", () => {
+  let sent: FormData | null;
+  let messages: RequirementMessage[];
+  beforeEach(() => {
+    sent = null;
+    messages = [];
+    vi.stubGlobal("EventSource", class { close() {} });
+    Element.prototype.scrollIntoView = vi.fn();
+    URL.createObjectURL = () => "blob:x";
+    URL.revokeObjectURL = () => undefined;
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (init?.body instanceof FormData) {
+        sent = init.body;
+        messages = [{ ...requirement, id: "m1", role: "user", text: "A badge log", document: null }, requirement];
+        return reply(requirement, 202);
+      }
+      if (url.endsWith("/chats") && init?.method === "POST") return reply({ id: "c1" }, 201);
+      if (url.endsWith("/messages")) return reply(messages);
+      return reply(messages.length ? [{ id: "c1", title: "Badge log", created_at: "2026-01-01T00:00:00Z" }] : []);
+    });
+  });
+
+  test("a wish with a file becomes a requirement that can be copied and sent on", async () => {
+    const user = userEvent.setup();
+    const writeText = vi.spyOn(navigator.clipboard, "writeText");
+    const { container } = render(<RequirementGenerator />);
+    const generate = screen.getByRole("button", { name: "Forge blueprint" });
+    expect(generate).toBeDisabled();
+    await user.upload(container.querySelector<HTMLInputElement>("input[type=file]")!, [
+      new File(["x"], "sketch.png", { type: "image/png" }),
+      new File(["y"], "wrong.pdf", { type: "application/pdf" }),
+    ]);
+    await user.click(screen.getByRole("button", { name: "Remove wrong.pdf" }));
+    await user.type(screen.getByLabelText("What do you want to develop?"), "A badge log");
+    await user.click(generate);
+    expect(await screen.findByText("System MUST log")).toBeInTheDocument();
+    expect(sent!.get("text")).toBe("A badge log");
+    expect((sent!.getAll("files") as File[]).map((f) => f.name)).toEqual(["sketch.png"]);
+    await user.click(screen.getByRole("button", { name: "Copy" }));
+    expect(writeText).toHaveBeenCalledWith("# Badge log\n");
+    await user.click(screen.getByRole("button", { name: "Desk" }));
+    expect(screen.getByLabelText("What do you want to develop?")).toHaveValue("Who may see it? Desk");
+    await user.click(screen.getByRole("button", { name: "Hand to Taskforce" }));
+    expect(push).toHaveBeenCalledWith("/?requirement=m2");
+  });
+
+  test("a refused message goes back into the box and leaves no empty conversation", async () => {
+    const user = userEvent.setup();
+    const calls: string[] = [];
+    fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+      calls.push(`${init?.method ?? "GET"} ${new URL(url).pathname}`);
+      if (init?.body instanceof FormData) return reply({ error: { message: "Only PDF files can be attached." } }, 422);
+      if (init?.method === "POST") return reply({ id: "c1" }, 201);
+      if (init?.method === "DELETE") return new Response(null, { status: 204 });
+      return reply([]);
+    });
+    const { container } = render(<RequirementGenerator />);
+    const many = Array.from({ length: 6 }, (_, i) => new File(["x"], `${i}.png`, { type: "image/png" }));
+    await user.upload(container.querySelector<HTMLInputElement>("input[type=file]")!, many);
+    expect(screen.getByRole("alert")).toHaveTextContent("Not added: 5.png");
+    await user.type(screen.getByLabelText("What do you want to develop?"), "A badge log");
+    await user.click(screen.getByRole("button", { name: "Forge blueprint" }));
+    expect(await screen.findByText("Only PDF files can be attached.")).toBeInTheDocument();
+    expect(screen.getByLabelText("What do you want to develop?")).toHaveValue("A badge log");
+    expect(screen.getByText("0.png")).toBeInTheDocument();
+    expect(calls).toContain("DELETE /api/requirements/chats/c1");
+  });
+
+  test("a failed answer can be written again", async () => {
+    messages = [{ ...requirement, status: "FAILED", document: null, error: "The model is not reachable." }];
+    render(<RequirementGenerator />);
+    await userEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    expect(fetchMock.mock.calls.some((c) => c[0].endsWith("/messages/m2/retry") && c[1].method === "POST")).toBe(true);
+  });
+
+  test("a requirement fills the Command Centre but starts nothing", async () => {
+    query = "requirement=m2";
+    fetchMock.mockImplementation(async () => reply(requirement));
+    render(<NewWork />);
+    await waitFor(() => expect(screen.getByLabelText("What should be built?")).toHaveValue("# Badge log\n"));
+    expect(screen.getByLabelText("Project name")).toHaveValue("Badge log");
+    expect(fetchMock.mock.calls.every((c) => c[1].method === "GET")).toBe(true);
+    expect(push).not.toHaveBeenCalled();
+    query = "";
+  });
+});
+
+test("the timeline shows when every agent worked", async () => {
+  const run = (id: string, role: string, status: string, from: string, to: string | null, purpose = "Work") => ({
+    id, role, status, purpose, model_ref: "m", skills: [], summary: null, error: null, inference_calls: 1, prompt_tokens: 1,
+    completion_tokens: 1, inference_ms: 1, created_at: `2026-01-01T00:${from}Z`, finished_at: to && `2026-01-01T00:${to}Z`,
+  });
+  const agent_runs = [
+    run("1", "product_analyst", "FINISHED", "00:00", "05:00"),
+    run("2", "qa_engineer", "FAILED", "05:00", "10:00", "Write tests"),
+    run("3", "qa_engineer", "INTERRUPTED", "10:00", "59:00"), // the end is the time of the next start
+  ];
+  render(<Timeline workflow={workflow({ agent_runs })} />);
+  const [first, second, lost] = screen.getAllByRole("button");
+  expect(first).toHaveStyle({ left: "0%", width: "50%" });
+  expect(second).toHaveStyle({ left: "50%", width: "50%" });
+  expect(lost).toHaveStyle({ left: "100%", width: "0%" }); // so nobody knows when it ended
+  await userEvent.hover(second!);
+  expect(screen.getByText(/^Popper \(QA Engineer\): Write tests. Failed, 5 min 0 s/)).toBeInTheDocument();
+  await userEvent.hover(lost!);
+  expect(screen.getByText(/Interrupted, end unknown/)).toBeInTheDocument();
+});
+
+test("a long pause does not squeeze the timeline", () => {
+  const run = (id: string, from: string, to: string) => ({
+    id, role: "qa_engineer", status: "FINISHED", purpose: "Work", model_ref: "m", skills: [], summary: null, error: null, inference_calls: 1,
+    prompt_tokens: 1, completion_tokens: 1, inference_ms: 1, created_at: `2026-01-0${from}:00Z`, finished_at: `2026-01-0${to}:00Z`,
+  });
+  render(<Timeline workflow={workflow({ agent_runs: [run("1", "1T10:00", "1T10:10"), run("2", "2T10:00", "2T10:10")] })} />);
+  expect(screen.getAllByRole("button")[1]).toHaveStyle({ left: "50%", width: "50%" });
+  expect(screen.getByText(/Pauses are not drawn: 23 h 50 min/)).toBeInTheDocument();
+});
+
+test("durations never show sixty seconds", () => {
+  expect([duration(59_960), duration(119_700), duration(44_000)]).toEqual(["1 min 0 s", "2 min 0 s", "44.0 s"]);
+});
+
+test("approval sends the decision", async () => {
+  fetchMock.mockImplementation(async () => reply({}));
+  const done = vi.fn();
+  render(<ApprovalCard approval={{ id: "a1", kind: "plan", title: "Approve", details: {}, status: "pending" }} onDone={done} />);
+  await userEvent.click(screen.getByRole("button", { name: "Reject and cancel" }));
+  await waitFor(() => expect(done).toHaveBeenCalled());
+  expect(JSON.parse(fetchMock.mock.calls[0]![1].body)).toEqual({ approved: false });
+});

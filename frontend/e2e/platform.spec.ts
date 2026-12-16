@@ -1,0 +1,127 @@
+import { expect, test } from "@playwright/test";
+
+test("a wish with a PDF becomes a requirement that fills the Command Centre", async ({ page }) => {
+  await page.goto("/");
+  await expect(page).toHaveTitle("Sonio");
+  await page.getByRole("link", { name: "Blueprint" }).click();
+  await page.locator("input[type=file]").setInputFiles("../backend/tests/files/visitors.pdf");
+  await page.getByLabel("What do you want to develop?").fill("A log of visitors with badges");
+  await page.getByRole("button", { name: "Forge blueprint" }).click();
+  await expect(page.getByText("System MUST record a badge number between 1 and 250")).toBeVisible({ timeout: 90_000 });
+  await page.getByRole("button", { name: "Hand to Taskforce" }).click();
+  await expect(page.getByLabel("What should be built?")).toHaveValue(/^# Badge log\n[\s\S]*FR-001/);
+  await expect(page.getByLabel("Project name")).toHaveValue("Badge log");
+  await expect(page.getByText("No projects yet.")).toBeVisible(); // nothing starts by itself
+  await page.getByRole("link", { name: "Blueprint" }).click();
+  await expect(page.getByText("System MUST record a badge number")).toBeVisible(); // the conversation is kept
+  page.on("dialog", (d) => void d.accept());
+  await page.getByRole("button", { name: "Delete" }).click();
+  await expect(page.getByText("Describe what you want to develop.")).toBeVisible();
+});
+
+test("a request becomes verified, reviewable, mergeable work", async ({ page }) => {
+  const problems: string[] = [];
+  page.on("pageerror", (e) => problems.push(e.message));
+  page.on("console", (m) => m.type() === "error" && problems.push(`${m.text()} ${m.location().url}`));
+
+  await page.goto("/");
+  await expect(page.getByText("No projects yet.")).toBeVisible();
+  await page.getByLabel("Project name").fill("Calculator");
+  await page.getByLabel("What should be built?").fill("Build a calculator that adds two numbers");
+  await page.getByLabel("Ask me to approve the plan before coding").check();
+  await page.getByRole("button", { name: "Start work" }).click();
+
+  await expect(page.getByRole("heading", { name: "Calculator" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Approve" })).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByText("Awaiting approval")).toBeVisible();
+  await expect(page.getByText("Not verified")).toHaveCount(2); // nothing is claimed before it is proven
+
+  await page.getByRole("tab", { name: "Plan" }).click();
+  await expect(page.getByText("Implement add", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Approve" }).click();
+
+  await expect(page.getByRole("button", { name: "Merge into main" })).toBeVisible({ timeout: 120_000 });
+  await page.getByRole("tab", { name: "Overview" }).click();
+  await expect(page.getByText("2 of 2 verified")).toBeVisible();
+
+  await page.getByRole("tab", { name: "Agents" }).click();
+  await page.getByText("Implement add", { exact: true }).click();
+  await expect(page.getByText("write_file").first()).toBeVisible();
+  await page.getByRole("tab", { name: "Execution" }).click();
+  await expect(page.getByText("Isolation: low-integrity").first()).toBeVisible();
+  await page.getByRole("tab", { name: "Changes" }).click();
+  await expect(page.getByText("+def add(a, b):")).toBeVisible();
+
+  await page.getByRole("button", { name: "Merge into main" }).click();
+  await expect(page.locator("header").getByText("Merged into main")).toBeVisible();
+  await page.getByRole("tab", { name: "Files" }).click();
+  await page.getByRole("button", { name: "app/calc.py" }).click();
+  await expect(page.getByText("raise TypeError")).toBeVisible();
+
+  await page.reload();
+  await expect(page.locator("header").getByText("Merged into main")).toBeVisible(); // state lives in the database
+  await page.getByRole("link", { name: "Command Centre" }).click();
+  await expect(page.getByRole("link", { name: /Calculator/ })).toContainText("Verified");
+  expect(problems).toEqual([]);
+});
+
+test("an invalid repository is refused with a reason", async ({ page }) => {
+  await page.goto("/");
+  await page.getByLabel("Existing repositories").check();
+  await page.getByLabel("Project name").fill("Nothing");
+  await page.getByLabel("GitHub link or folder").fill("C:\\does-not-exist");
+  await page.getByLabel("What should change?").fill("Change something in it");
+  await page.getByRole("button", { name: "Start work" }).click();
+  await expect(page.getByRole("main").getByRole("alert")).not.toBeEmpty();
+});
+
+test("the library lists models with what runs here", async ({ page }) => {
+  await page.goto("/models");
+  await expect(page.getByText("Downloading needs Ollama")).toBeVisible(); // the tests run without it
+  await page.getByRole("button", { name: /^single/ }).click();
+  const dialog = page.getByRole("dialog", { name: "single" });
+  await expect(dialog.getByText("single:latest")).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Download" })).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+});
+
+test("a cloud model is added with a key, chosen and removed", async ({ page }) => {
+  await page.goto("/models");
+  await page.getByRole("button", { name: /Another service/ }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Address").fill("http://127.0.0.1:8402/v1");
+  await dialog.getByLabel(/API key/).fill("wrong");
+  await dialog.getByRole("button", { name: "Check and save" }).click();
+  await expect(dialog.getByRole("alert")).toContainText("rejected the API key");
+  await dialog.getByLabel(/API key/).fill("test-key-for-the-browser-test");
+  await dialog.getByRole("button", { name: "Check and save" }).click();
+  await dialog.getByRole("checkbox", { name: /cloud-large/ }).check();
+  await dialog.getByRole("button", { name: "Use 1 model" }).click();
+  await expect(dialog).toBeHidden();
+  const row = page.getByRole("row", { name: /cloud-large/ });
+  await expect(row).toContainText("Cloud");
+  const choose = row.getByRole("button", { name: "Make default" });
+  await choose.click(); // only the developer decides that
+  await expect(choose).toBeHidden();
+  expect(await page.content()).not.toContain("test-key-for-the-browser-test");
+
+  await page.getByRole("button", { name: /Another service/ }).click();
+  await dialog.getByRole("button", { name: "Remove" }).click();
+  await dialog.getByRole("button", { name: "Delete the key and its models" }).click();
+  await expect(row).toBeHidden();
+  await expect(page.getByRole("row", { name: /scripted-model default/ })).toBeVisible();
+});
+
+test("every page fits a phone and works by keyboard", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 800 });
+  for (const path of ["/", "/requirements", "/agents", "/models", "/settings"]) {
+    await page.goto(path);
+    await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+    await page.waitForLoadState("load");
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    expect(overflow, path).toBeLessThanOrEqual(0);
+  }
+  await page.keyboard.press("Tab");
+  expect(await page.evaluate(() => document.activeElement?.tagName)).toBe("A");
+});
