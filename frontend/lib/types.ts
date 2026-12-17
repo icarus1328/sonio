@@ -25,7 +25,7 @@ export interface Project {
   base_branch: string;
   toolchain: string | null;
   sources: { location: string; folder: string; branch: string; commit: string; languages?: string[]; python?: boolean }[];
-  settings: { require_plan_approval?: boolean; team?: boolean };
+  settings: { require_plan_approval?: boolean; team?: boolean; parallel?: number };
   created_at: string;
   latest_workflow?: WorkflowSummary | null;
 }

@@ -23,6 +23,7 @@ from aep.git_integration.github import GitHubConnection
 from aep.git_integration.repository import GitError, GitRepository
 from aep.observability.events import EventLog, Scope
 from aep.project_management.sources import Source, parse_sources
+from aep.testing.any_toolchain import is_code
 from aep.testing.toolchains import TOOLCHAINS, Stack, detect_stack
 
 _MAX_VIEW_BYTES = 400_000
@@ -54,12 +55,20 @@ def _origin(source: Source, repo: GitRepository, folder: str) -> dict[str, Any]:
 
 
 def _languages(repo: GitRepository, folder: str) -> list[str]:
-    """What agents can build and test in a repository. Without that, they may only read it."""
+    """The languages that Sonio knows in a repository, or "any" if agents have to find out how it is built."""
     stack = detect_stack(repo.path)
     found = stack.name.split("+") if stack else []
     # Next to others, only a package.json shows that scripts are a project of their own.
     packages = (repo.path / "package.json").is_file() or bool(TOOLCHAINS["javascript"].parts(repo.path))
-    return [n for n in found if n == "python" or packages or not folder]
+    known = [n for n in found if n == "python" or packages or not folder]
+    return known or (["any"] if any(is_code(f) for f in repo.tracked_files()) else [])
+
+
+def _stack_of(workspace: Path, origins: list[dict[str, Any]]) -> Stack | None:
+    names = (found.name.split("+") if (found := detect_stack(workspace)) else []) + [
+        "any" for o in origins if "any" in o["languages"]
+    ]
+    return Stack("+".join(dict.fromkeys(names))) if names else None
 
 
 def _rename(folder: Path, target: Path, patience_s: float = 10) -> None:
@@ -141,7 +150,7 @@ class ProjectService:
             with exclude.open("a", encoding="utf-8", newline="\n") as f:
                 f.write(_EXCLUDES)
             self._broker.prepare_workspace(workspace)
-            toolchain = detect_stack(workspace) if parsed else None
+            toolchain = _stack_of(workspace, origins) if parsed else None
             project = Project(
                 id=project_id,
                 name=name,
@@ -150,7 +159,7 @@ class ProjectService:
                 origin="imported" if parsed else "new",
                 sources=origins,
                 base_branch=repo.current_branch(),
-                toolchain=toolchain.name if toolchain else None if parsed else language,
+                toolchain=toolchain.name if toolchain else language,
             )
             with self._db.session() as s:
                 s.add(project)
@@ -181,12 +190,6 @@ class ProjectService:
                 repo.commit_all("Create project")
                 for source, copy in zip(sources, copies, strict=True):
                     repo.add_repository(copy.path, source.folder, f"Add {source.location} as {source.folder}")
-        if not any(o["languages"] for o in origins):
-            known = ", ".join(t.profile.title for t in TOOLCHAINS.values())
-            raise InvalidInputError(
-                f"There is nothing in what you want to import that agents can build and test. They know {known}. "
-                "Among several repositories, JavaScript and TypeScript need a package.json."
-            )
         return repo, origins
 
     def delete(self, project_id: str) -> None:
@@ -228,6 +231,7 @@ class ProjectService:
         self._events.emit("project.deleted", f"Deleted {name}", Scope())
         if moved:
             remove_tree(leftover)
+        self._broker.forget(workspace)
         for log in filter(None, logs):
             Path(log).unlink(missing_ok=True)
 

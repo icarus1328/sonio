@@ -3,49 +3,45 @@
 import pytest
 
 from aep.domain.errors import PolicyViolationError
-from aep.tools.commands import parse_command, requested_packages
-
-
-@pytest.mark.parametrize(
-    ("text", "argv"),
-    [
-        ("npm test", ["npm", "test"]),
-        ("$ python -m app.cli add 'two words'", ["python", "-m", "app.cli", "add", "two words"]),
-        ('node -e "console.log(1); console.log(2)"', ["node", "-e", "console.log(1); console.log(2)"]),
-        (r"pytest tests\unit\test_a.py", ["pytest", r"tests\unit\test_a.py"]),
-        ("npx --yes vitest run", ["vitest", "run"]),
-        ("npm exec tsc", ["tsc"]),
-    ],
-)
-def test_commands_become_arguments(text, argv):
-    assert parse_command(text) == argv
-
-
-@pytest.mark.parametrize(
-    "text",
-    ["", "a && b", "a; b", "a | b", "a > file", "a\nb", "cd src", "echo 'open", "python x.py&whoami"],
-)
-def test_what_needs_a_shell_is_refused(text):
-    with pytest.raises(PolicyViolationError):
-        parse_command(text)
+from aep.tools.commands import for_windows, requested_packages
 
 
 @pytest.mark.parametrize(
     ("text", "packages"),
     [
-        ("npm install", []),
-        ("npm i -D vitest @types/node", ["vitest", "@types/node"]),
-        ("python -m pip install requests", ["requests"]),
-        ("pip install -r requirements.txt", []),
+        ("npm install", ("npm", [])),
+        ("npm i -D vitest @types/node", ("npm", ["vitest", "@types/node"])),
+        ("python -m pip install requests", ("python", ["requests"])),
+        ("pip install -r requirements.txt", ("pip", [])),
         ("npm run install", None),
         ("node install.js", None),
+        ("go build ./... && go test -v ./... > out.txt", None),
+        ("echo 'open", None),
+        (r"tests\\unit\\a.exe", None),
     ],
 )
 def test_installing_is_recognised(text, packages):
-    assert requested_packages(parse_command(text)) == packages
+    assert requested_packages(text) == packages
 
 
-@pytest.mark.parametrize("text", ["npm install -g x", "pip install --index-url=http://x y", "npm i --prefix=/ x"])
-def test_options_that_change_where_packages_come_from_are_refused(text):
+@pytest.mark.parametrize(
+    "text",
+    ["npm install -g x", "pip install --index-url=http://x y", "npm i --prefix=/ x", "npm init -y && npm install x"],
+)
+def test_installing_from_elsewhere_or_among_other_commands_is_refused(text):
     with pytest.raises(PolicyViolationError):
-        requested_packages(parse_command(text))
+        requested_packages(text)
+
+
+@pytest.mark.parametrize(
+    ("text", "result"),
+    [
+        ("app add 'two words'", 'app add "two words"'),
+        ("app add \"it's\" 'a'", "app add \"it's\" 'a'"),
+        ("echo it's", "echo it's"),
+        ("./build/app --help && ./x", r".\build\app --help && .\x"),
+        ("go test ./...", "go test ./..."),
+    ],
+)
+def test_habits_of_other_shells_are_translated(text, result):
+    assert for_windows(text) == result

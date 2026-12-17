@@ -22,11 +22,11 @@ def write(root, files):
 @pytest.mark.parametrize(
     ("request_text", "expected"),
     [
-        ("A todo tool for the command line", ("python", None)),
-        ("A React app with a FastAPI backend", ("python+javascript", None)),
-        ("A React page in TypeScript", ("typescript", None)),
-        ("A website for my bakery", ("javascript", None)),
-        ("Write it in Rust", ("python", "Rust")),
+        ("A todo tool for the command line", ("python", False)),
+        ("A React app with a FastAPI backend", ("python+javascript", True)),
+        ("A React page in TypeScript", ("typescript", True)),
+        ("A website for my bakery", ("javascript", False)),
+        ("Write it in Rust", ("any", False)),
     ],
 )
 def test_the_request_decides_the_language(request_text, expected):

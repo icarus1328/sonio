@@ -16,12 +16,17 @@ class _Ticket:
     priority: int
     sequence: int
     model: str = field(compare=False)
+    local: bool = field(compare=False)
     label: str = field(compare=False)
     since: float = field(compare=False, default_factory=time.monotonic)  # when it was queued, then when it started
 
 
 class InferenceScheduler:
-    """Lower priority numbers go first; equal priorities are first come, first served."""
+    """Lower priority numbers go first; equal priorities are first come, first served.
+
+    Several calls can run at once if they use the same model. Different local models wait for each other, because
+    loading one can push another out of the memory while it is answering.
+    """
 
     def __init__(self, slots: int = 1, max_queue: int = 64) -> None:
         self._slots = slots
@@ -32,14 +37,16 @@ class InferenceScheduler:
         self._sequence = itertools.count()
 
     @contextmanager
-    def slot(self, model: str, label: str, priority: int, cancelled: Callable[[], bool]) -> Iterator[None]:
-        ticket = _Ticket(priority, next(self._sequence), model, label)
+    def slot(
+        self, model: str, label: str, priority: int, cancelled: Callable[[], bool], local: bool = True
+    ) -> Iterator[None]:
+        ticket = _Ticket(priority, next(self._sequence), model, local, label)
         with self._changed:
             if len(self._waiting) >= self._max_queue:
                 raise ResourceError("The inference queue is full. Try again when current work has finished.")
             heapq.heappush(self._waiting, ticket)
             try:
-                while not (len(self._active) < self._slots and self._waiting[0] is ticket):
+                while not (self._waiting[0] is ticket and self._fits(ticket)):
                     if cancelled():
                         raise OperationCancelled("Cancelled while waiting for the model.")
                     self._changed.wait(0.25)
@@ -58,6 +65,10 @@ class InferenceScheduler:
             with self._changed:
                 self._active.remove(ticket)
                 self._changed.notify_all()
+
+    def _fits(self, ticket: _Ticket) -> bool:
+        others = {t.model for t in self._active if t.local and ticket.local}
+        return len(self._active) < self._slots and others <= {ticket.model}
 
     def status(self) -> dict[str, object]:
         now = time.monotonic()

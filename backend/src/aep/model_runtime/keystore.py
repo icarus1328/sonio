@@ -1,7 +1,7 @@
 """Where API keys are kept: encrypted for this Windows account, in a folder that project code cannot read.
 
-Encryption alone would not be enough. Project code runs under the same account and can read most of its files, so it
-could also have them decrypted. The folder therefore carries a label that denies reading to low-integrity processes.
+Project code runs in containers, which cannot open the folder. If the developer allows the weaker isolation, it runs
+under the same account and could have the keys decrypted, so the folder also denies reading to low-integrity processes.
 """
 
 import json
@@ -12,7 +12,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from aep.domain.errors import AepError
-from aep.execution.isolation import MEDIUM, current_user_sid, integrity_level
+from aep.execution.access import current_user_sid
+from aep.execution.isolation import MEDIUM, integrity_level
 
 log = logging.getLogger(__name__)
 _PURPOSE = "Sonio model provider keys"

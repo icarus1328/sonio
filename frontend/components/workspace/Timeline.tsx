@@ -38,18 +38,29 @@ export function Timeline({ workflow }: { workflow: WorkflowDetail }) {
   const step = STEPS.find((s) => minutes / s <= 6) ?? Math.ceil(minutes / 6 / 1440) * 1440;
   const marks = Array.from({ length: Math.floor(minutes / step) + 1 }, (_, i) => i * step).filter((m) => m / minutes < 0.95);
   const took = (r: AgentRun) => (lost(r) ? "end unknown" : duration(to(r) - from(r)));
-  const roles = [...new Set(runs.map((r) => r.role))]; // in the order of their first run
+  // Several agents of one role can work at the same time. Each of them gets a lane, or they would cover each other.
+  const lanes: { role: string; number: number; runs: AgentRun[] }[] = [];
+  for (const role of new Set(runs.map((r) => r.role))) { // in the order of their first run
+    const mine: AgentRun[][] = [];
+    for (const r of runs.filter((x) => x.role === role).sort((a, b) => from(a) - from(b))) {
+      const free = mine.find((lane) => lane.every((x) => to(x) <= from(r)));
+      if (free) free.push(r);
+      else mine.push([r]);
+    }
+    lanes.push(...mine.map((lane, i) => ({ role, number: i + 1, runs: lane })));
+  }
+  const most = Math.max(...runs.map((r) => runs.filter((x) => from(x) <= from(r) && to(x) > from(r)).length));
   const shown = pointed && runs.find((r) => r.id === pointed.id);
   return (
     <div className="timeline">
       <div className="lanes" role="group" aria-label="Timeline of the agents" onMouseLeave={() => setPointed(null)}>
-        {roles.map((role) => {
-          const mine = runs.filter((r) => r.role === role);
+        {lanes.map(({ role, number, runs: mine }) => {
+          const name = number > 1 ? `${agentName(role)} ${number}` : agentName(role);
           const total = mine.reduce((sum, r) => sum + to(r) - from(r), 0);
           return (
-            <div key={role} style={{ display: "contents" }}>
+            <div key={name} style={{ display: "contents" }}>
               <div className="who" data-now={mine.some((r) => r.status === "RUNNING")}>
-                <span className="clip" title={agentName(role)}>{agentName(role)}</span>
+                <span className="clip" title={name}>{name}</span>
                 <span className="muted num small">{duration(Math.round(total / 1000) * 1000)}</span>
               </div>
               <div className="lane">
@@ -85,7 +96,7 @@ export function Timeline({ workflow }: { workflow: WorkflowDetail }) {
       <p className="muted small num">
         {shown
           ? `${agentName(shown.role)}: ${shown.purpose}. ${words(shown.status)}, ${took(shown)}, started ${clock(shown.created_at)}.`
-          : `${runs.length} ${runs.length === 1 ? "run" : "runs"}. Point at one to see what it was.${
+          : `${runs.length} ${runs.length === 1 ? "run" : "runs"}${most > 1 ? `, up to ${most} at the same time` : ""}. Point at one to see what it was.${
               pauses.length ? ` Pauses are not drawn: ${duration(pauses.reduce((sum, p) => sum + p.length, 0))}, at the dashed ${pauses.length === 1 ? "line" : "lines"}.` : ""
             }`}
       </p>

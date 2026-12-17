@@ -26,6 +26,7 @@ from aep.orchestration.runner import WorkflowRunner
 from aep.orchestration.services import Services
 from aep.orchestration.tasks import TaskService
 from aep.orchestration.verification import Verifier
+from aep.project_management.live import LiveRuns
 from aep.project_management.projects import ProjectService
 from aep.requirements.service import RequirementService
 
@@ -50,9 +51,10 @@ class Container:
         self.broker = ExecutionBroker(s, self.db, self.events)
         self.github = GitHubConnection(s.secrets_dir)
         self.projects = ProjectService(s, self.db, self.events, self.broker, self.github)
+        self.live = LiveRuns(self.db, self.broker, self.projects)
         self.models = ModelRegistry(self.db, self.providers or default_providers(s), s.ram_reserve_mb)
         self.cloud = CloudConnections(self.models, KeyStore(s.secrets_dir), s.inference_timeout_s)
-        self.scheduler = InferenceScheduler(s.max_inference_concurrency, s.max_inference_queue)
+        self.scheduler = InferenceScheduler(s.max_parallel_agents, s.max_inference_queue)
         self.store = ModelStore(self.db, self.events, self.models, self.scheduler, OllamaLibrary(), s.ram_reserve_mb)
         self.gateway = ModelGateway(s, self.models, self.scheduler)
         self.roles = AgentRegistry(self.db)
@@ -70,6 +72,8 @@ class Container:
             main_agent_modules=s.main_agent_modules,
             max_repair_attempts=s.max_repair_attempts,
             agent_max_steps=s.agent_max_steps,
+            max_parallel_agents=s.max_parallel_agents,
+            ask_for_packages=s.ask_for_packages,
         )
         self.workflows = WorkflowRunner(s, self.db, self.events, make_services)
         self.evaluations = EvaluationRunner(s, self.db, self.events, self.gateway, self.broker)
@@ -87,9 +91,11 @@ class Container:
         return errors
 
     def stop(self) -> None:
+        self.live.stop()
         self.github.cancel()
         self.store.stop()
         self.requirements.stop()
         self.evaluations.stop()
         self.workflows.stop()
+        self.broker.close()
         self.db.dispose()

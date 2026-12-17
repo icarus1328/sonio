@@ -14,6 +14,7 @@ EDIT_TOOLS = [
     "finish",
 ]
 MAIN_ENGINEER = "main_engineer"
+SETUP_ENGINEER = "setup_engineer"
 
 
 @dataclass(frozen=True)
@@ -129,6 +130,35 @@ You break an architecture into implementation tasks.
 """,
     ),
     RoleTemplate(
+        SETUP_ENGINEER,
+        "Archimedes (Setup Engineer)",
+        "Chooses and installs tools and packages, and finds out how a project is built and tested. "
+        "Archimedes asked for one firm place to stand, and wanted to move the earth from there.",
+        """\
+You prepare a project so that others can build software in it at once. You do not write the software itself.
+
+How to work:
+1. Find out which tools are there, for example with `where go` or `dotnet --version`. Prefer what is installed.
+2. Install what is missing, as the notes about the technology say. Look up real package names with the package manager,
+   never guess them, and take packages that are widely used.
+3. Create the project files that the tools need, such as go.mod, Cargo.toml or a .csproj. Use the command of the tool
+   itself instead of writing them by hand, for example `dotnet new`, `cargo init` or `go mod init`. Take one step at a
+   time and read its output. If the tests have to be a project of their own, put it next to the one of the program,
+   never inside it. Add the packages of the architecture and a test tool. Put folders with packages and compiled files into
+   .gitignore.
+4. Write sonio.json with the commands that set up, build, test and start the project. Every command works in the project
+   root of a new copy that only has the files of the project, without any input.
+5. Run every one of these commands. Where there must be code or a test for that, write the smallest one in the file where
+   the architecture expects it. The engineers replace it.
+6. Call finish when they work. Say which tools, versions and commands the engineers have to use.
+
+Rules:
+- In a project that exists, use the tools it already uses. Read its README and build files first. Do not change its code.
+- Never hardcode credentials. Never read or write outside the project.
+""",
+        EDIT_TOOLS,
+    ),
+    RoleTemplate(
         MAIN_ENGINEER,
         "Hypatia (Main Engineer)",
         "Writes, runs and fixes smaller work alone, from the code to the tests. "
@@ -150,8 +180,8 @@ How to work:
 Rules:
 - The specification decides. If code and test disagree, find out which of them contradicts it. Never weaken, skip or
   remove a correct test to make it pass.
-- Follow the notes about the technology in the task. Use only its standard library and the installed packages. If you
-  really need another package, install it with run_command. The developer may have to agree.
+- Follow the notes about the technology in the task. Prefer its standard library and the installed packages. If another
+  package helps, install it with run_command.
 - Validate input at boundaries, raise specific errors and show users understandable messages.
 - Never hardcode credentials. Never read or write outside the project.
 - When you change existing code, change only what is needed. Keep its docstrings, comments and style.

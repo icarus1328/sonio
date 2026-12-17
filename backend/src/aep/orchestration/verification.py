@@ -2,21 +2,24 @@
 
 import json
 import sys
-from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass, field
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 from aep.database.models import TestResult, TestRun
 from aep.database.session import Database
 from aep.domain.states import Verdict
-from aep.execution.broker import CommandResult, ExecutionBroker
+from aep.execution.broker import CommandResult, ExecutionBroker, command_prompt
 from aep.execution.policy import Program
 from aep.orchestration.context import RunContext
+from aep.testing.any_toolchain import Manifest, in_order, read_tests
 from aep.testing.junit import TestCase
 from aep.testing.profile import Job
 from aep.testing.trial import TRIAL_RESULT, TRIAL_SCRIPT, trial_script
 from aep.tools.toolbox import ToolResult
+
+_PYTHON = Program(Path(getattr(sys, "_base_executable", sys.executable)))
 
 
 @dataclass(frozen=True)
@@ -61,7 +64,7 @@ class Verifier:
         return self._broker.run(
             ctx.workspace,
             argv,
-            {**ctx.toolchain.executables(ctx.workspace, folder), **(programs or {})},
+            self._where({**ctx.toolchain.executables(ctx.workspace, folder), **(programs or {})}, ctx),
             ctx.scope(task_id),
             purpose,
             timeout_s=timeout_s,
@@ -71,18 +74,100 @@ class Verifier:
             folder=folder,
         )
 
+    def _line(
+        self,
+        ctx: RunContext,
+        line: str,
+        purpose: str,
+        task_id: str | None,
+        *,
+        shown: str | None = None,
+        timeout_s: float | None = None,
+        folder: str = "",
+        keep: Callable[[str], bool] | None = None,
+        fresh: bool = False,
+        collect: Sequence[str] = (),
+        programs: Mapping[str, Program] | None = None,
+    ) -> CommandResult:
+        """Run a command line in the sandbox of the project, or in a copy if Sonio knows its languages."""
+        return self._broker.shell(
+            ctx.workspace,
+            line,
+            ctx.scope(task_id),
+            purpose,
+            programs=self._where({**ctx.toolchain.executables(ctx.workspace), **(programs or {})}, ctx),
+            lasting=ctx.free,
+            fresh=fresh,
+            keep=keep,
+            timeout_s=timeout_s,
+            cancelled=ctx.cancelled,
+            collect=collect,
+            python_path=ctx.toolchain.import_paths(ctx.workspace),
+            folder=folder,
+            shown=shown,
+        )
+
+    @staticmethod
+    def _where(programs: dict[str, Program], ctx: RunContext) -> dict[str, Program]:
+        """Programs of the project are started from where they are installed, not through a link to there."""
+        if not ctx.home:
+            return programs
+        return {
+            name: replace(p, path=ctx.home / p.path.relative_to(ctx.workspace))
+            if p.path.is_relative_to(ctx.workspace)
+            else p
+            for name, p in programs.items()
+        }
+
+    @staticmethod
+    def _ready(ctx: RunContext, line: str) -> str:
+        """Start a program of a project that an agent set up, after what its first start needs."""
+        manifest = ctx.toolchain.manifest(ctx.workspace)
+        if not isinstance(manifest, Manifest) or not manifest.ready():
+            return line
+        return f"({in_order(manifest.ready())}) >nul 2>&1 && {line}"
+
+    def _own(self, ctx: RunContext, program: str) -> bool:
+        """Whether this is a program of a language that an agent set up."""
+        manifest = ctx.toolchain.manifest(ctx.workspace)
+        return isinstance(manifest, Manifest) and program in (s.command for s in manifest.start)
+
     def script(self, ctx: RunContext, name: str, task_id: str | None = None) -> ToolResult:
         """Run a script an agent wrote to find something out. Its output is information, not evidence."""
-        result = self._run(ctx, [self._interpreter(name), name], "script", task_id, timeout_s=30)
+        # Where an agent chose the language, the platform's own Python runs scripts: it is always there.
+        programs = {"python": _PYTHON} if name.endswith(".py") and "python" not in self._programs(ctx) else None
+        result = self._run(ctx, [self._interpreter(name), name], "script", task_id, timeout_s=30, programs=programs)
         return self._told(result, 5000)
+
+    @staticmethod
+    def _programs(ctx: RunContext) -> Mapping[str, Program]:
+        return ctx.toolchain.executables(ctx.workspace)
 
     @staticmethod
     def _interpreter(name: str) -> str:
         return "python" if name.endswith(".py") else "node"
 
-    def command(self, ctx: RunContext, argv: list[str], folder: str, task_id: str | None = None) -> ToolResult:
+    def command(
+        self,
+        ctx: RunContext,
+        line: str,
+        folder: str,
+        task_id: str | None,
+        seconds: float,
+        keep: Callable[[str], bool] | None = None,
+    ) -> ToolResult:
         """Run a command that an agent chose. Like the output of a script, it proves nothing."""
-        return self._told(self._run(ctx, argv, "command", task_id, timeout_s=60, folder=folder), 8000)
+        result = self._line(ctx, line, "command", task_id, timeout_s=seconds, folder=folder, keep=keep)
+        told = self._told(result, 8000)
+        text = told.text
+        if folder:
+            text += f"\n(It ran in the folder {folder}. Leave `folder` out for the project root.)"
+        if result.kept:
+            # Files next to the top say more than the many that tools put into folders of their own.
+            kept = sorted(result.kept, key=lambda p: p.count("/"))
+            more = f" and {len(kept) - 8} more" if len(kept) > 8 else ""
+            text += f"\n(Files that it made or changed, from the project root: {', '.join(kept[:8])}{more})"
+        return ToolResult(told.ok, text)
 
     @staticmethod
     def _told(result: CommandResult, limit: int) -> ToolResult:
@@ -94,7 +179,7 @@ class Verifier:
 
     def starts(self, ctx: RunContext, program: str, task_id: str | None = None) -> Check:
         """Start a command line program as its user would. One that does nothing has no call of its main function."""
-        result = self._run(ctx, [*program.split(), "--help"], "start", task_id, timeout_s=60)
+        result = self._help(ctx, program, task_id)
         output = result.output(3000).strip()
         if result.ok and output:
             return Check(f"start of {program}", "passed", f"{program} starts.", result.id)
@@ -108,23 +193,37 @@ class Verifier:
         return Check(f"start of {program}", "failed", detail, result.id)
 
     def usage(self, ctx: RunContext, program: str) -> str:
-        return self._run(ctx, [*program.split(), "--help"], "start", None, timeout_s=60).output(3000).strip()
+        return self._help(ctx, program, None).output(3000).strip()
+
+    def _help(self, ctx: RunContext, program: str, task_id: str | None) -> CommandResult:
+        if self._own(ctx, program):
+            shown = f"{program} --help"
+            return self._line(ctx, self._ready(ctx, shown), "start", task_id, shown=shown)
+        return self._run(ctx, [*program.split(), "--help"], "start", task_id, timeout_s=60)
 
     def trial(
         self, ctx: RunContext, program: str, scenarios: list[dict[str, Any]]
     ) -> list[list[dict[str, Any]]] | None:
         """Use a program in every scenario. Returns what each step did, or None if there is no usable result."""
         name, *arguments = program.split()
-        start = ctx.toolchain.executables(ctx.workspace)[name]
+        own = self._own(ctx, program)
+        if own:
+            command = [str(command_prompt()), "/d", "/c", *program.split()]
+        else:
+            start = ctx.toolchain.executables(ctx.workspace)[name]
+            command = [str(start.path), *start.prefix, *arguments]
         script = ctx.workspace / TRIAL_SCRIPT
-        command = [str(start.path), *start.prefix, *arguments]
         script.write_text(trial_script(command, scenarios), "utf-8", newline="\n")
         # The platform's Python runs the script, and the script starts the program with whatever it needs.
-        python = Program(Path(getattr(sys, "_base_executable", sys.executable)))
+        python = _PYTHON
         try:
-            result = self._run(
-                ctx, ["python", TRIAL_SCRIPT], "trial", None, collect=[TRIAL_RESULT], programs={"python": python}
-            )
+            if own:
+                line = self._ready(ctx, f'"{python.path}" {TRIAL_SCRIPT}')
+                result = self._line(ctx, line, "trial", None, shown=f"python {TRIAL_SCRIPT}", collect=[TRIAL_RESULT])
+            else:
+                result = self._run(
+                    ctx, ["python", TRIAL_SCRIPT], "trial", None, collect=[TRIAL_RESULT], programs={"python": python}
+                )
         finally:
             script.unlink(missing_ok=True)
         try:
@@ -133,32 +232,40 @@ class Verifier:
             return None
         return found if isinstance(found, list) else None
 
-    def build(self, ctx: RunContext, task_id: str | None = None) -> Check:
-        """Everything that has to work before tests make sense: reading the code, checking types, building pages."""
+    def build(self, ctx: RunContext, task_id: str | None = None, fresh: bool = False) -> Check:
+        """Everything that has to work before tests make sense: reading the code, checking types, building pages.
+
+        `fresh` uses nothing that earlier commands built. Only agents' own commands can leave something.
+        """
+        if isinstance(problem := ctx.toolchain.manifest(ctx.workspace), str):
+            return Check("build", "failed", problem)
         before = (ctx.workflow.architecture or {}).get("already_failing", [])
         done, skipped, last = [], [], None
         for job in ctx.toolchain.builds(ctx.workspace):
             if job.name in before:
                 skipped.append(job.name)
                 continue
-            result = self._job(ctx, job, "build", task_id)
+            result = self._job(ctx, job, "build", task_id, fresh)
             last = result.id
             if not result.ok:
                 output = result.output(5000).strip() or f"Exit code {result.exit_code}"
                 return Check("build", "failed", f"{job.name} failed:\n{output}", result.id)
             done.append(job.name)
-        detail = f"The project builds ({', '.join(done)})."
+        detail = f"The project builds ({', '.join(done)})." if done else "There is nothing to build."
         if skipped:
             detail += f" Not checked, because it failed before this work started: {', '.join(skipped)}."
         return Check("build", "passed", detail, last)
 
     def failing_builds(self, ctx: RunContext) -> list[str]:
         """Build steps of an imported project that do not work before anything is changed."""
-        jobs = [j for j in ctx.toolchain.builds(ctx.workspace) if j.argv[0] != "python"]
+        jobs = [j for j in ctx.toolchain.builds(ctx.workspace) if j.argv[:1] != ["python"]]
         return [j.name for j in jobs if not self._job(ctx, j, "build:baseline", None).ok]
 
-    def _job(self, ctx: RunContext, job: Job, purpose: str, task_id: str | None) -> CommandResult:
+    def _job(self, ctx: RunContext, job: Job, purpose: str, task_id: str | None, fresh: bool = False) -> CommandResult:
         collect = [job.report] if job.report else []
+        if job.lines:
+            shown = " && ".join(job.lines)
+            return self._line(ctx, in_order(job.lines), purpose, task_id, shown=shown, fresh=fresh)
         return self._run(ctx, job.argv, purpose, task_id, None, collect, job.folder, job.programs)
 
     def tests(
@@ -173,10 +280,12 @@ class Verifier:
         cases: list[TestCase] = []
         outputs, crashed, last = [], [], ""
         for job in ctx.toolchain.tests(ctx.workspace):
-            result = self._job(ctx, job, f"tests:{scope}", task_id)
+            result = self._job(ctx, job, f"tests:{scope}", task_id, fresh=scope == "final")
             output, last = result.output(6000), result.id
             if job.read:
                 found = job.read(result.files.get(job.report or ""), result.folder)
+            elif job.lines:
+                found = read_tests(result.output(5_000_000), result.ok, job.name, result.duration_ms / 1000)
             else:  # all that is known about it is whether it succeeded
                 outcome = "passed" if result.ok else "failed"
                 found = [TestCase(job.name, outcome, result.duration_ms / 1000, None if result.ok else output[-4000:])]

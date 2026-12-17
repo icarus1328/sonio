@@ -1,5 +1,6 @@
 """Command policy: which argument lists project code may be run with."""
 
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -105,3 +106,33 @@ class CommandPolicy:
             value = arg.split("=", 1)[-1].replace("\\", "/")
             if value.startswith("/") or value[1:3] == ":/" or ".." in value.split("/"):
                 raise PolicyViolationError(f"The argument '{arg}' refers to a location outside the project.")
+
+
+_OUTSIDE = {
+    *("gh", "docker", "podman", "ollama", "wsl", "ssh", "scp", "sftp", "ftp"),
+    *("winget", "choco", "scoop", "msiexec", "shutdown", "reg", "sc", "schtasks", "runas", "taskkill", "net", "netsh"),
+}
+_PUBLISHES = re.compile(
+    r"\b(git\s+(push|credential\S*|remote)|(npm|pnpm|yarn|cargo|gem|twine|poetry|pub)\s+(publish|login|push|upload|yank)|"
+    r"nuget\s+push|mvn\s+(\S+\s+)*deploy)\b",
+    re.IGNORECASE,
+)
+
+
+def check_line(line: str) -> None:
+    """Refuse commands that act on the computer or on online accounts instead of the project.
+
+    A guard against mistakes of the model with a helpful message, not a boundary: that is the isolation.
+    """
+    if not line.strip() or len(line) > 8000 or "\0" in line or "\n" in line:
+        raise PolicyViolationError("Give one command line, with at most 8000 characters. Join steps with &&.")
+    for part in re.split(r"&&|\|\||[&|()]", line):
+        words = part.replace('"', " ").split()
+        name = re.split(r"[\\/]", words[0])[-1].lower() if words else ""
+        if re.sub(r"\.(exe|cmd|bat)$", "", name) in _OUTSIDE:
+            raise PolicyViolationError(
+                f"'{words[0]}' acts on the computer or on accounts of the developer, which is not yours to change. To "
+                "get a missing tool, download a portable version into the folder %SONIO_TOOLS% and unpack it there."
+            )
+    if found := _PUBLISHES.search(line):
+        raise PolicyViolationError(f"'{found[0]}' publishes something or uses accounts. Only the developer does that.")

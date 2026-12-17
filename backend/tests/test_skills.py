@@ -43,5 +43,5 @@ def test_the_role_comes_first_and_the_guide_is_never_shortened():
 
 
 def test_activities_without_a_fitting_skill_have_no_guide():
-    without = {Activity.ANALYSE, Activity.REPAIR, Activity.FOLLOW_UP, Activity.TRIAL}
+    without = {Activity.ANALYSE, Activity.SETUP, Activity.REPAIR, Activity.FOLLOW_UP, Activity.TRIAL}
     assert {a for a in Activity if guide_for(a) is None} == without

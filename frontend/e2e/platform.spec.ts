@@ -48,9 +48,13 @@ test("a request becomes verified, reviewable, mergeable work", async ({ page }) 
   await page.getByText("Implement add", { exact: true }).click();
   await expect(page.getByText("write_file").first()).toBeVisible();
   await page.getByRole("tab", { name: "Execution" }).click();
-  await expect(page.getByText("Isolation: low-integrity").first()).toBeVisible();
+  await expect(page.getByText("Isolation: container").first()).toBeVisible();
   await page.getByRole("tab", { name: "Changes" }).click();
   await expect(page.getByText("+def add(a, b):")).toBeVisible();
+
+  await page.getByRole("button", { name: "Run the program" }).click();
+  await expect(page.getByText("Nothing here can be started by itself")).toBeVisible(); // it is only a function
+  await page.getByRole("button", { name: "Close" }).click();
 
   await page.getByRole("button", { name: "Merge into main" }).click();
   await expect(page.locator("header").getByText("Merged into main")).toBeVisible();
@@ -70,6 +74,28 @@ test("a request becomes verified, reviewable, mergeable work", async ({ page }) 
   await page.getByRole("button", { name: "Delete for good" }).click();
   await expect(page.getByText("No projects yet.")).toBeVisible();
   expect(problems).toEqual([]);
+});
+
+test("a server and its pages run together, in a container", async ({ page, request }) => {
+  const { id } = await (await request.post("http://127.0.0.1:8401/test/shop")).json();
+  await page.goto(`/projects/${id}`);
+  await page.getByRole("button", { name: "Run the program" }).click();
+  const link = page.getByRole("link", { name: "Open npm start in web" });
+  await expect(link).toBeVisible({ timeout: 90_000 }); // the first time, programs are copied for containers
+  await expect(page.getByRole("link", { name: "Open npm start in api" })).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByText("api ready")).toBeVisible();
+  await page.getByRole("button", { name: /^npm start in web/ }).click();
+  await expect(page.getByText("web ready")).toBeVisible();
+  await expect(page.getByText("api ready")).toBeHidden();
+  await page.screenshot({ path: "test-results/together.png" });
+  const opened = page.waitForEvent("popup");
+  await link.click();
+  await expect((await opened).getByText("3 apples")).toBeVisible(); // the page reached the other program
+  await page.getByRole("button", { name: "Stop" }).click();
+  await expect(link).toBeHidden();
+  await expect(page.getByRole("link", { name: "Open npm start in api" })).toBeVisible();
+  await page.getByRole("button", { name: "Close" }).click();
+  await request.delete(`http://127.0.0.1:8401/api/projects/${id}`);
 });
 
 test("an invalid repository is refused with a reason", async ({ page }) => {

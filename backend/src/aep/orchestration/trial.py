@@ -8,8 +8,7 @@ from aep.database.models import ChangeSet, Workflow
 from aep.domain.errors import DegenerateOutputError, ModelOutputError
 from aep.orchestration.context import RunContext, render_files
 from aep.orchestration.engineering import EngineeringNodes
-from aep.orchestration.planning import known_failures
-from aep.orchestration.services import Services, State
+from aep.orchestration.services import Services, State, known_failures
 from aep.testing.trial import (
     TrialJudgements,
     TrialPlan,
@@ -69,7 +68,9 @@ class TrialNodes:
             return
         plain = [{"files": s["files"], "steps": s["steps"]} for s in active]
         # Earlier versions only stored the name of a Python module.
-        program = trial["program"] if " " in trial["program"] else f"python -m {trial['program']}"
+        program = trial["program"]
+        if " " not in program and program not in ctx.programs():
+            program = f"python -m {program}"
         results = self._s.verifier.trial(ctx, program, plain)
         if results is None or len(results) != len(active):
             trial["error"] = "The trial run ended without a result. The program may never end or use too much memory."

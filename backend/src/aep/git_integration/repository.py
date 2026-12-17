@@ -1,6 +1,7 @@
 """A small, safe wrapper around the git command line."""
 
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
 from aep.domain.errors import AepError, ConflictError
@@ -19,14 +20,14 @@ class GitError(AepError):
 _REMOTE = ["-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "core.longpaths=true"]
 
 
-def run_git(cwd: Path, *args: str, timeout: float = 120, check: bool = True) -> str:
+def run_git(cwd: Path, *args: str, timeout: float = 120, check: bool = True, given: str = "") -> str:
     result = subprocess.run(
         ["git", *_SAFE, *_IDENTITY, *args],
         cwd=cwd,
         capture_output=True,
         timeout=timeout,
         env=_environment(cwd),
-        stdin=subprocess.DEVNULL,
+        input=given.encode(),
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     out = result.stdout.decode("utf-8", errors="replace")
@@ -165,11 +166,78 @@ class GitRepository:
     def diff(self, base: str, head: str = "HEAD") -> str:
         return self._git("diff", "--no-ext-diff", "--no-textconv", "--no-renames", base, head)
 
+    # Working copies for several agents
+
+    def add_worktree(self, path: Path) -> "GitRepository":
+        """Another working copy of the current commit. It shares the history and makes commits without a branch."""
+        self._git("worktree", "prune")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._git("-c", "core.longpaths=true", "worktree", "add", "-q", "--detach", str(path), "HEAD")
+        # Two engineers often write the same file of a package, where the lines of both belong.
+        attributes = self.path / ".git" / "info" / "attributes"
+        rule = "__init__.py merge=union"
+        known = attributes.read_text("utf-8") if attributes.is_file() else ""
+        if rule not in known.splitlines():
+            attributes.write_text(f"{known.rstrip()}\n{rule}\n".lstrip(), "utf-8", newline="\n")
+        return GitRepository(path)
+
+    def prune_worktrees(self) -> None:
+        self._git("worktree", "prune")
+
+    def contains(self, commit: str) -> bool:
+        return self._git("rev-list", "--count", f"HEAD..{commit}").strip() == "0"
+
+    def fast_forward(self, commit: str) -> None:
+        self._git("merge", "-q", "--ff-only", commit)
+
+    def take_over(self, commit: str, mine: Callable[[str], bool]) -> list[str]:
+        """Merge the finished work of others. Returns the files that both sides changed in the same place.
+
+        Of those, the whole version of one side stays: this one if `mine` says so, and otherwise the other one.
+        """
+        message = "Take over the work of others"
+        merge = ["merge", "-q", "--no-ff", "--no-verify", "-m", message, commit]
+        try:
+            self._git(*merge)
+            return []
+        except GitError:
+            unclear = [f for f in self._git("diff", "--name-only", "--diff-filter=U", "-z").split("\0") if f]
+            if not unclear:
+                raise
+        for path in unclear:
+            side = "--ours" if mine(path) else "--theirs"
+            try:
+                self._git("checkout", side, "--", path)
+                self._git("add", "--", path)
+            except GitError:  # that side deleted it
+                self._git("rm", "-q", "--cached", "--ignore-unmatch", "--", path)
+                (self.path / path).unlink(missing_ok=True)
+        self._git("commit", "-q", "--no-verify", "-m", message)
+        return unclear
+
     def committed_text(self, path: str) -> str | None:
         """The last committed version of a file, or None if it has none."""
         if not self._git("ls-tree", "--name-only", "HEAD", "--", path, check=False).strip():
             return None
         return self._git("show", f"HEAD:{path}")
+
+    def ignored(self, paths: list[str]) -> set[str]:
+        """Those that .gitignore excludes. Folders need a slash at the end."""
+        if not paths:
+            return set()
+        rules = self._rules(paths)
+        # In a file with Windows line endings, Git takes an empty line for a rule, which excludes every folder with a
+        # slash at the end. For those, the rules tell it about something inside of the folder.
+        unclear = {f"{p}x": p for p in paths if p.endswith("/") and rules.get(p) == ""}
+        inside = self._rules(list(unclear)) if unclear else {}
+        found = {p for p, rule in rules.items() if rule and not rule.startswith("!")}
+        return found | {unclear[p] for p, rule in inside.items() if rule and not rule.startswith("!")}
+
+    def _rules(self, paths: list[str]) -> dict[str, str]:
+        """The last rule of a .gitignore that fits each path."""
+        options = ["check-ignore", "-v", "-z", "--stdin", "--no-index"]
+        fields = run_git(self.path, *options, check=False, given="\0".join(paths)).split("\0")
+        return {fields[i + 3]: fields[i + 2] for i in range(0, len(fields) - 3, 4)}
 
     def tracked_files(self) -> list[str]:
         listed = self._git("ls-files", "-z", "--cached", "--others", "--exclude-standard")

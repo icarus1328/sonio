@@ -8,12 +8,12 @@ from sqlalchemy import select
 
 from aep.agents.roles import MAIN_ENGINEER
 from aep.agents.runner import AgentRunner
-from aep.database.models import AcceptanceCriterion, Approval, Project, Requirement, Task, Workflow
+from aep.database.models import AcceptanceCriterion, Approval, Project, Requirement, Task, TestResult, TestRun, Workflow
 from aep.database.session import Database
 from aep.domain.errors import ApprovalRequired, ConflictError, NotFoundError
 from aep.execution.broker import ExecutionBroker
 from aep.observability.events import EventLog
-from aep.orchestration.context import RunContext, render_specification
+from aep.orchestration.context import RunContext, languages_of, render_specification
 from aep.orchestration.tasks import TaskService
 from aep.orchestration.verification import Verifier
 from aep.project_management.projects import ProjectService
@@ -26,6 +26,7 @@ class State(TypedDict, total=False):
     workflow_id: str
     task_id: str | None
     failure: str | None
+    parallel: bool
     packages: list[str]
 
 
@@ -46,7 +47,10 @@ class Services:
     main_agent_modules: int
     max_repair_attempts: int
     agent_max_steps: int
+    max_parallel_agents: int
+    ask_for_packages: bool
     cancelled_for: Callable[[str], Callable[[], bool]]
+    may_continue: Callable[[str], None]  # raises if the developer paused or cancelled a workflow
 
     def context(self, state: State) -> RunContext:
         with self.db.session() as s:
@@ -58,6 +62,12 @@ class Services:
         return RunContext(
             workflow, project, self.projects.workspace(project), toolchain, self.cancelled_for(workflow.id)
         )
+
+    def parallel(self, ctx: RunContext) -> int:
+        """How many agents work at the same time. Where agents set up the tools, they share one folder with them."""
+        if ctx.free:
+            return 1
+        return min(int(ctx.project.settings.get("parallel") or 1), self.max_parallel_agents)
 
     def requirements(self, ctx: RunContext) -> tuple[list[Requirement], list[AcceptanceCriterion]]:
         with self.db.session() as s:
@@ -73,13 +83,13 @@ class Services:
         return (
             f'What the developer asked for:\n"""\n{ctx.workflow.request}\n"""\n\n'
             "Requirements and acceptance criteria:\n"
-            f"{render_specification(*self.requirements(ctx))}{self._parts(ctx)}"
+            f"{render_specification(*self.requirements(ctx))}{self.parts(ctx)}"
         )
 
     @staticmethod
-    def _parts(ctx: RunContext) -> str:
+    def parts(ctx: RunContext) -> str:
         """How a project is organised whose code is not at the top."""
-        others = ctx.read_only
+        others = [s["folder"] for s in ctx.project.sources if s["folder"] and "any" in languages_of(s)]
         lines = []
         for language in ctx.toolchain.languages:
             for part in language.parts(ctx.workspace):
@@ -88,9 +98,7 @@ class Services:
                 lines.append(f"- {part}/ is {language.profile.title}.{hint}")
         if not lines and not others:
             return ""
-        lines += [
-            f"- {o}/ cannot be built and tested here. Read it to fit in with it. Do not change it." for o in others
-        ]
+        lines += [f"- {o}/ uses other languages. The commands in sonio.json build and test it." for o in others]
         return "\n\nThe project consists of several parts:\n" + "\n".join(lines)
 
     @staticmethod
@@ -145,3 +153,15 @@ class Services:
             elif approval.status == "approved":  # what was approved is not what is being asked now
                 approval.title, approval.details, approval.status, approval.decided_at = title, details, "pending", None
         raise ApprovalRequired(title)
+
+
+def known_failures(services: Services, workflow_id: str) -> frozenset[str]:
+    """Tests that already failed before the workflow changed anything."""
+    with services.db.session() as s:
+        query = (
+            select(TestResult.name)
+            .join(TestRun)
+            .where(TestRun.workflow_id == workflow_id, TestRun.scope == "baseline")
+            .where(TestResult.outcome.in_(["failed", "error"]))
+        )
+        return frozenset(s.scalars(query))

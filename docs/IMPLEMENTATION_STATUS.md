@@ -9,12 +9,16 @@ Last updated 2026-12-17. Read this first when you continue the work. Update it a
 | Setup and start on Windows without Docker | Works from a clean copy, also in a folder with spaces | Run by hand |
 | New project from a request to a verified result | Works for small Python modules | Real run, `qwen2.5:14b`: 6 of 6 criteria |
 | JavaScript and TypeScript, besides Python | Works for a small command line program. Each language is described by a file in `shared/languages` | Tests; real run in TypeScript with `gpt-oss:20b`: 14 of 14 criteria. No web interface or existing JavaScript repository has been built for real yet |
-| Agents run commands: `run_command` and `run_script` | Works. No shell, only the programs of the project's languages, in a temporary copy | Tests and real runs |
+| Any other language: an agent chooses the tools, installs packages and writes the commands to `sonio.json` | The path works with a scripted model and batch files. **No real build has succeeded yet.** Four attempts in C# with `gpt-oss:20b`: in the first, the isolation blocked `dotnet` (fixed); two installed packages, built and ran tests, but the model did not get the project layout right, and they were stopped; one failed at the requirements because of a check that was too strict (fixed). The setup was improved after that and not tried again with a real model | Tests with real isolation; `dotnet` (new project, NuGet packages, build, test, run) by hand in the sandbox |
+| Agents run commands: `run_command` and `run_script` | Works with any program on the computer, confined | Tests and real runs |
 | Small work is done by one main engineer, larger work by the team | Works, up to 8 modules (`AEP_MAIN_AGENT_MODULES`). The whole team can be chosen for each project | Tests and a real run |
+| Several agents work at the same time, each in its own copy of the project | Works in Python, JavaScript and TypeScript, for parts that do not import each other; only Python was tried. Chosen when work starts, on by default in the interface. Other languages: one engineer at a time | Tests that only pass if two agents overlap; real runs with `qwen2.5:3b`, see below |
+| Isolation: each project runs in its own Windows container, without access to your files, stored sign-ins, other projects or programs on this computer | Works. Node.js, TypeScript with Vite, Python, C#, Java and Maven were tried by hand in it. **No agent has built a project in it yet** | Tests that try to break out |
+| Play button: use the program before merging it | Works for command line programs, Node servers, plain web pages, Vite, and a server and its pages together. FastAPI, Flask and Django are recognised, but **have not been started for real**. Programs with their own desktop window were not tried | Tests with real isolation, browser test |
 | Delete a project, with its folder and history | Works. Refused while work is running | Tests, browser test, real projects |
 | Connect a GitHub account on the Protocols screen | Finds the accounts that are signed in on this computer. **Signing in, private repositories and the list of repositories were only simulated** | Tests |
 | Change in an existing Git repository | Works for a small change; the source folder stays untouched | Real run, `qwen2.5:14b`: 5 of 5 criteria |
-| A project from several GitHub repositories or local folders | Works; repositories in other languages are read-only | Tests; real run with `gpt-oss:20b` on `hukkin/tomli` and `octocat/Hello-World`: verified in 9 minutes, 35 of 36 tests passed, 1 skipped by tomli itself. Not tried with a private repository |
+| A project from several GitHub repositories or local folders | Works. Repositories in other languages can be changed too, but that has not been tried with a real model | Tests; real run with `gpt-oss:20b` on `hukkin/tomli` and `octocat/Hello-World`: verified in 9 minutes, 35 of 36 tests passed, 1 skipped by tomli itself. Not tried with a private repository |
 | Continue after the backend is killed | Works | Test, and by hand during a repair |
 | Pause, resume, cancel, plan approval, package approval | Works | Tests |
 | Diagnosis and repair with a limit | Works | Tests and real runs |
@@ -43,6 +47,7 @@ Last updated 2026-12-17. Read this first when you continue the work. Update it a
 | Expense tracker, command line (larger) | `qwen3.8:27b` with skills | **Wrongly called verified** after 35 minutes. The specification contained one of five features. The completeness check was added because of this |
 | Expense tracker, command line (larger) | `gpt-oss:20b` without skills | Partially verified after 35 minutes, 4 repairs. All 21 criteria passed and 33 of 34 tests, but **the program does not start** with `python -m`: the call of `main` is missing. Called directly, it passes 25 of 26 independent checks; `OVER BUDGET` is missing with `--month` |
 | Shopping list in TypeScript, command line (small) | `gpt-oss:20b`, main engineer | Verified, 14 of 14, after 2 repairs and 2 corrections that came from using the program. Four earlier attempts were stopped or failed and showed faults in the platform, since fixed. Read by hand: it only accepts `--file` after the command, which the request did not settle |
+| Four unit converters, only to measure parallel work (tiny) | `qwen2.5:3b` | Twice. In the first run, four agents were at work together for 61 seconds, and Ollama answered four calls at once for 38. 289 seconds of agent work took 86. The programs were not judged, and both runs were stopped after or during the building step. Most parts failed on Python errors of this small model; in the second run, two parts passed and were merged |
 
 **Conclusion:** `qwen3.8:27b` handles medium requests that the smaller models could not. It is slow on a 16 GB GPU, because half of it runs on the CPU: about 95% of the time is waiting for the model.
 
@@ -52,7 +57,7 @@ Last updated 2026-12-17. Read this first when you continue the work. Update it a
 
 ## Tests
 
-Last complete backend run, 2026-12-17: 446 tests, all passing. After it the workflow, the agents' tools and deletion were changed again. The tests of those parts (206) pass on the final version, the others were not repeated. All 24 component tests and the 6 browser tests pass. Lint and types are clean, and the production build works.
+Last run of all backend tests except those with a real model, 2026-12-17, with every project in its own container: 473 of 475 passed, and the tests of containers and of the play button, run separately, passed. One failure was an outdated test. The other was real: the check of JavaScript could not be opened in a container. Both were fixed, and the tests that the fixes touch (138) pass; the rest was not repeated. All 27 component tests pass. Of the 7 browser tests, 6 passed in one run and the new one after its test data was corrected. Lint and types are clean.
 
 Least covered: the benchmark runner (39%, exercised by real benchmarks instead), the workflow and event routes of the API (44% and 50%, exercised by the browser tests), and the llama.cpp client (70%).
 
@@ -60,13 +65,17 @@ Run them with `scripts\test.ps1 -Live -E2E`.
 
 ## Known defects and limits
 
-- Python, JavaScript and TypeScript are written and tested. A repository in another language can be part of a project with several repositories, but only to be read. Other languages need a profile and usually some code that reads their test reports.
-- Generated code can reach the Windows Credential Manager, where Git keeps its GitHub sign-in. Only a stronger isolation (AppContainer, phase 6) prevents that. See [SECURITY.md](SECURITY.md).
+- Python, JavaScript and TypeScript have built-in support. In other languages, results are found by the names of tests in the output. The platform cannot recognise a test there that checks nothing, and a small model may fail to set the project up.
+- A project with one repository in another language is built as a whole by one main engineer.
+- Package managers of other languages install without asking, also with `AEP_ASK_FOR_PACKAGES=true`.
+- In a container, programs that you installed only for your account are mostly not available, and neither are programs over 300 MB that Windows does not open for it.
+- A page that calls `http://127.0.0.1:<port>` instead of `localhost` may not reach a server that the play button started, if that server listens on exactly 127.0.0.1.
+- Node programs that make named pipes with names of their own fail in a container.
 - In a project with several repositories, pytest settings of the single repositories are not used, and they all share one environment.
 - Files kept in Git LFS are not downloaded; their small placeholders are copied.
 - An import cannot be cancelled and shows no progress. It ends after 30 minutes for each repository.
 - A project keeps the state that was copied. There is no button to fetch newer commits from GitHub.
-- Generated code can read your files and use the network. See [SECURITY.md](SECURITY.md).
+- Commands that install packages, agents in other languages, and programs started by the play button can use the internet. See [SECURITY.md](SECURITY.md).
 - Work runs one task at a time within a project.
 - Pause takes effect after the current step, which can take minutes.
 - Tasks cannot be edited or given to another role in the interface.
@@ -86,10 +95,9 @@ Run them with `scripts\test.ps1 -Live -E2E`.
 
 ## Not started
 
-Parallel work in worktrees, symbol graph, engineering memory, impact analysis, AppContainer and other isolation adapters, agent control room, project health, replay, maintenance mode, backup, installer. See the [roadmap](ROADMAP.md).
+Symbol graph, engineering memory, impact analysis, Windows Sandbox and Hyper-V adapters, agent control room, project health, replay, maintenance mode, backup, installer. See the [roadmap](ROADMAP.md).
 
 ## Continue here
 
-1. Stronger isolation with AppContainer (phase 6), before more languages whose installers run their own scripts.
-2. Try a web interface and an existing JavaScript repository with a real model.
-3. Add the next language as a profile in `shared/languages`.
+1. Try a web interface and an existing JavaScript repository with a real model.
+2. A real build in a language without built-in support, best with a stronger model.

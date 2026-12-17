@@ -1,6 +1,6 @@
 # Architecture decision records
 
-Status of every record below: **Accepted**, 2026-12-16. Supersede a record by adding a new one; do not rewrite history.
+Status of every record below: **Accepted**, 2026-12-16, and 010 and 011 on 2026-12-17. Supersede a record by adding a new one; do not rewrite history.
 
 | # | Decision | Why it matters |
 |---|---|---|
@@ -13,3 +13,5 @@ Status of every record below: **Accepted**, 2026-12-16. Supersede a record by ad
 | [007](007-git-strategy.md) | One branch per workflow, developer merges | Existing work is never overwritten |
 | [008](008-disposable-run-folders.md) | Project code runs in a disposable copy | Code must not be able to change the project or its tests |
 | [009](009-skills-chosen-by-code.md) | Code, not the model, chooses working methods | Superpowers without a person, shell or subagents |
+| [010](010-container-per-project.md) | A Windows container for each project | Code must not read the developer's files or sign-ins, or touch other projects |
+| [011](011-parallel-agents.md) | A Git worktree and a container for each parallel agent | Agents must not see or change each other's unfinished work |

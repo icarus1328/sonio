@@ -3,7 +3,9 @@
 import { useParams } from "next/navigation";
 import { useState } from "react";
 import { Empty, ErrorNote, Status } from "@/components/ui";
+import { RunProgram } from "@/components/RunProgram";
 import { Core } from "@/components/Core";
+import { TeamChoice } from "@/components/TeamChoice";
 import { Timeline } from "@/components/workspace/Timeline";
 import { Changes, Files } from "@/components/workspace/Code";
 import { Agents, Execution } from "@/components/workspace/Execution";
@@ -63,7 +65,8 @@ function Controls({ workflow, baseBranch, onDone }: { workflow: WorkflowDetail; 
   );
 }
 
-function NextRequest({ projectId, onDone }: { projectId: string; onDone: () => void }) {
+function NextRequest({ project, onDone }: { project: ProjectDetail; onDone: () => void }) {
+  const [team, setTeam] = useState(project.settings);
   const [request, setRequest] = useState("");
   const { busy, error, run } = useAction(() => {
     setRequest("");
@@ -77,7 +80,10 @@ function NextRequest({ projectId, onDone }: { projectId: string; onDone: () => v
         style={{ marginTop: 12 }}
         onSubmit={(e) => {
           e.preventDefault();
-          void run(() => api(`/projects/${projectId}/workflows`, "POST", { request }));
+          void run(async () => {
+            await api(`/projects/${project.id}/settings`, "PATCH", team);
+            await api(`/projects/${project.id}/workflows`, "POST", { request });
+          });
         }}
       >
         <label className="field">
@@ -90,6 +96,7 @@ function NextRequest({ projectId, onDone }: { projectId: string; onDone: () => v
             placeholder="Add a feature, fix a defect, or refactor a module."
           />
         </label>
+        <TeamChoice value={team} onChange={setTeam} />
         <div className="row spread">
           <span className="muted small">New work starts from the main branch. Merge finished work first to include it.</span>
           <button className="button primary" disabled={busy}>
@@ -140,7 +147,7 @@ export default function Workspace() {
                     ) : (
                       <span className="muted">{s.location}</span>
                     )}
-                    <span className="muted num">{`${s.branch}, ${s.commit.slice(0, 7)}${(s.languages ? s.languages.length > 0 : s.python) ? "" : ", read only"}`}</span>
+                    <span className="muted num">{`${s.branch}, ${s.commit.slice(0, 7)}`}</span>
                   </li>
                 ))}
               </ul>
@@ -150,6 +157,7 @@ export default function Workspace() {
             <div className="row">
               <Status value={w.status === "COMPLETED" && w.verdict ? w.verdict : w.status} />
               <span className="muted small num">{elapsed(w, now)}</span>
+              {!busy && <RunProgram projectId={id} projectName={p.name} />}
               <Controls workflow={w} baseBranch={p.base_branch} onDone={reload} />
             </div>
           )}
@@ -179,7 +187,7 @@ export default function Workspace() {
         .filter((a) => a.status === "pending")
         .map((a) => <ApprovalCard key={a.id} approval={a} onDone={reload} />)}
       {!workflowId && <Empty>No work has been started in this project.</Empty>}
-      {!busy && <NextRequest projectId={id} onDone={reload} />}
+      {!busy && <NextRequest project={p} onDone={reload} />}
       {w && (
         <>
           <div className="tabs" role="tablist" aria-label="Workspace">

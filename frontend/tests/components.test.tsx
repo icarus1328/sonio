@@ -6,7 +6,9 @@ import { CloudModels } from "@/components/CloudModels";
 import { ModelLibrary } from "@/components/ModelLibrary";
 import { DeleteProject } from "@/components/DeleteProject";
 import { GitHub } from "@/components/GitHub";
+import { RunProgram } from "@/components/RunProgram";
 import { NewWork } from "@/components/NewWork";
+import { TeamChoice } from "@/components/TeamChoice";
 import { splitDiff } from "@/components/workspace/Code";
 import { Timeline } from "@/components/workspace/Timeline";
 import { Agents } from "@/components/workspace/Execution";
@@ -147,11 +149,34 @@ test("starting work creates the project, then the workflow", async () => {
   await userEvent.type(screen.getByLabelText("Project name"), "Demo");
   await userEvent.type(screen.getByLabelText("What should be built?"), "Build a small calculator");
   await userEvent.click(screen.getByLabelText("Ask me to approve the plan before coding"));
+  expect(screen.getByLabelText("At most")).toHaveValue("3"); // in parallel, unless the developer wants something else
+  await userEvent.selectOptions(screen.getByLabelText("At most"), "2");
   await userEvent.click(screen.getByRole("button", { name: "Start work" }));
   await waitFor(() => expect(push).toHaveBeenCalledWith("/projects/p1"));
   expect(fetchMock.mock.calls.map((c) => `${c[1].method} ${new URL(c[0]).pathname}`)).toEqual([
     "POST /api/projects", "PATCH /api/projects/p1/settings", "POST /api/projects/p1/workflows",
   ]);
+  expect(JSON.parse(fetchMock.mock.calls[1]![1].body)).toEqual({ require_plan_approval: true, team: true, parallel: 2 });
+});
+
+test("the agents can work one after another, or one alone", async () => {
+  const onChange = vi.fn();
+  render(<TeamChoice value={{ team: true, parallel: 3 }} onChange={onChange} />);
+  await userEvent.selectOptions(screen.getByLabelText("How the agents work"), "Several, one after another");
+  expect(onChange).toHaveBeenLastCalledWith({ team: true, parallel: 1 });
+  await userEvent.selectOptions(screen.getByLabelText("How the agents work"), "One main engineer, more for large work");
+  expect(onChange).toHaveBeenLastCalledWith({ team: false, parallel: 1 });
+});
+
+test("agents of one role that work at the same time get a lane each", () => {
+  const run = (id: string, from: string, to: string) => ({
+    id, role: "backend_engineer", status: "FINISHED", purpose: `Part ${id}`, model_ref: "m", skills: [], summary: null, error: null,
+    inference_calls: 1, prompt_tokens: 1, completion_tokens: 1, inference_ms: 1, created_at: `2026-01-01T10:${from}:00Z`, finished_at: `2026-01-01T10:${to}:00Z`,
+  });
+  render(<Timeline workflow={workflow({ agent_runs: [run("1", "00", "04"), run("2", "01", "05"), run("3", "04", "08")] })} />);
+  expect(screen.getByText("Leibniz (Backend Engineer) 2")).toBeInTheDocument();
+  expect(screen.queryByText("Leibniz (Backend Engineer) 3")).toBeNull(); // the third one starts when the first has finished
+  expect(screen.getByText(/3 runs, up to 2 at the same time/)).toBeInTheDocument();
 });
 
 test("a project can consist of several repositories", async () => {
@@ -368,6 +393,64 @@ test("a long pause does not squeeze the timeline", () => {
   render(<Timeline workflow={workflow({ agent_runs: [run("1", "1T10:00", "1T10:10"), run("2", "2T10:00", "2T10:10")] })} />);
   expect(screen.getAllByRole("button")[1]).toHaveStyle({ left: "50%", width: "50%" });
   expect(screen.getByText(/Pauses are not drawn: 23 h 50 min/)).toBeInTheDocument();
+});
+
+test("the play button starts the program, shows its output and passes on input", async () => {
+  let state = { state: "running", output: "Name? ", length: 6, exit_code: null as number | null, outcome: null as string | null, address: null };
+  fetchMock.mockImplementation(async (url: string, request?: RequestInit) => {
+    if (url.endsWith("/run/programs")) return reply([{ title: "app/main.py", web: false, first: true }]);
+    if (!request?.method || request.method === "GET") return reply(url.endsWith("since=0") ? state : { ...state, output: "" });
+    return reply({});
+  });
+  const sent = (method: string, end: string) =>
+    fetchMock.mock.calls.filter((c) => c[1]?.method === method && String(c[0]).endsWith(end)).map((c) => c[1].body && JSON.parse(c[1].body));
+  Element.prototype.scrollTo = (() => Promise.resolve()) as unknown as typeof Element.prototype.scrollTo; // as browsers do
+  render(<RunProgram projectId="p1" projectName="Greeter" />);
+  await userEvent.click(screen.getByRole("button", { name: "Run the program" }));
+  await waitFor(() => expect(screen.getByLabelText("Output")).toHaveTextContent("Name?"));
+  expect(sent("POST", "/p1/run")).toEqual([{ program: "app/main.py", arguments: "" }]);
+  await userEvent.type(screen.getByLabelText("Type to the program"), "Ada{Enter}");
+  expect(sent("POST", "/run/input")).toEqual([{ program: "app/main.py", text: "Ada" }]);
+  state = { ...state, state: "ended", outcome: "exited", exit_code: 2 };
+  expect(await screen.findByText("Ended with an error, exit code 2")).toBeInTheDocument();
+  await waitFor(() => expect(sent("POST", "/p1/run")[1]).toEqual({ program: "app/main.py", arguments: "--help" })); // by itself, once
+  await waitFor(() => expect(screen.getByLabelText("Output")).toHaveTextContent("> app/main.py Name? > app/main.py --help Name?"));
+  await userEvent.type(screen.getByLabelText("Arguments for app/main.py"), "list{Enter}");
+  await waitFor(() => expect(sent("POST", "/p1/run")).toHaveLength(3));
+  expect(sent("POST", "/p1/run")[2]).toEqual({ program: "app/main.py", arguments: "list" });
+  await userEvent.click(screen.getByRole("button", { name: "Close" }));
+  await waitFor(() => expect(sent("DELETE", "/p1/run")).toHaveLength(1));
+});
+
+test("the play button starts a server and its pages together", async () => {
+  const addresses: Record<string, string> = { "api/main.py": "http://127.0.0.1:8000", "npm run dev in web": "http://localhost:5173" };
+  fetchMock.mockImplementation(async (url: string, request?: RequestInit) => {
+    if (url.endsWith("/run/programs")) {
+      return reply([...Object.keys(addresses).map((title) => ({ title, web: true, first: true })), { title: "seed.py", web: false, first: false }]);
+    }
+    if (request?.method && request.method !== "GET") return reply({});
+    const title = new URL(url, "http://x").searchParams.get("program")!;
+    const output = url.endsWith("since=0") ? `output of ${title}` : "";
+    return reply({ state: "running", output, length: 5, exit_code: null, outcome: null, address: addresses[title] ?? null });
+  });
+  const sent = (end: string) => fetchMock.mock.calls.filter((c) => c[1]?.method === "POST" && String(c[0]).endsWith(end)).map((c) => JSON.parse(c[1].body));
+  render(<RunProgram projectId="p1" projectName="Shop" />);
+  await userEvent.click(screen.getByRole("button", { name: "Run the program" }));
+  expect(await screen.findByRole("link", { name: "Open npm run dev in web" })).toHaveAttribute("href", "http://localhost:5173");
+  expect(await screen.findByRole("link", { name: "Open api/main.py" })).toHaveAttribute("href", "http://127.0.0.1:8000");
+  expect(sent("/p1/run").map((s) => s.program)).toEqual(Object.keys(addresses)); // and not the other one
+  expect(screen.getByRole("button", { name: /^seed\.py/ })).toHaveTextContent("Not started");
+  await userEvent.click(screen.getByRole("button", { name: /^npm run dev in web/ }));
+  expect(screen.getAllByLabelText("Output").find((e) => !e.closest("[hidden]"))).toHaveTextContent("output of npm run dev in web");
+  await userEvent.click(screen.getByRole("button", { name: "Stop" }));
+  await waitFor(() => expect(sent("/run/stop")).toEqual([{ program: "npm run dev in web" }]));
+});
+
+test("a project without a program says so", async () => {
+  fetchMock.mockImplementation(async () => reply([]));
+  render(<RunProgram projectId="p1" projectName="Library" />);
+  await userEvent.click(screen.getByRole("button", { name: "Run the program" }));
+  expect(await screen.findByText(/Nothing here can be started by itself/)).toBeInTheDocument();
 });
 
 test("durations never show sixty seconds", () => {

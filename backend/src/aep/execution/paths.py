@@ -1,7 +1,7 @@
 """Resolving agent-supplied paths inside a workspace.
 
 This stops honest mistakes and simple traversal in the platform's own file tools. Containment of *running code*
-does not depend on it: that is enforced by Windows through the low-integrity token (see isolation.py).
+does not depend on it: that is enforced by Windows with a container for each project (see isolation.py).
 """
 
 import os

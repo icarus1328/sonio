@@ -23,6 +23,11 @@ class Settings(BaseSettings):
     projects_dir: Path = REPO_ROOT / "projects"
     logs_dir: Path = REPO_ROOT / "logs"
     runs_dir: Path = REPO_ROOT / "runs"  # temporary copies in which project code runs
+    sandboxes_dir: Path = REPO_ROOT / "sandboxes"  # lasting ones, for projects whose tools the agents choose
+
+    worktrees_dir: Path = REPO_ROOT / "worktrees"  # where agents work that work at the same time
+
+    programs_dir: Path = REPO_ROOT / "tools" / "programs"  # copies of programs that a container could not open
 
     docling_dir: Path = REPO_ROOT / "tools" / "docling"  # its own Python environment, see scripts/docling.ps1
     uploads_dir: Path = REPO_ROOT / "uploads"
@@ -37,7 +42,8 @@ class Settings(BaseSettings):
     llamacpp_url: str | None = None
     inference_timeout_s: float = 900
     inference_retry_delay_s: float = 5
-    max_inference_concurrency: int = Field(1, ge=1, le=8)
+    # The most agents that can work at the same time in a project, and calls that a model answers at the same time.
+    max_parallel_agents: int = Field(4, ge=1, le=8)
     max_inference_queue: int = Field(64, ge=1)
     ram_reserve_mb: int = 6144
     model_keep_alive: str = "10m"
@@ -52,10 +58,16 @@ class Settings(BaseSettings):
     auto_resume: bool = True
 
     command_timeout_s: float = 180
-    command_memory_mb: int = 2048
+    # For agents' own commands, which can download packages and compile.
+    long_command_timeout_s: float = 900
+    command_memory_mb: int = 4096
     install_timeout_s: float = 900
-    command_max_processes: int = 32
+    # Ask the developer before installing packages that are not in shared/approved-*-packages.txt.
+    ask_for_packages: bool = False
+    command_max_processes: int = 64
     command_max_output_bytes: int = 2_000_000
+    # Weaker isolation, only for computers on which Windows cannot make containers.
+    allow_low_integrity: bool = False
     allow_unisolated: bool = False
 
 

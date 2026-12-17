@@ -57,8 +57,8 @@ class DocumentReader:
         name, pages = f"input{_SUFFIX[kind]}", self._settings.document_max_pages
         result = self._broker.run_tool(
             self._python,
-            ["-I", str(_WORKER), name, _RESULT, str(self._models), str(pages)],
-            files={name: file},
+            ["-I", _WORKER.name, name, _RESULT, str(self._models), str(pages)],
+            files={name: file, _WORKER.name: _WORKER},
             collect=[_RESULT],
             timeout_s=self._settings.document_timeout_s,
             memory_mb=self._settings.document_memory_mb,

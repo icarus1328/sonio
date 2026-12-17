@@ -1,0 +1,45 @@
+name = "any"
+title = "Any language"
+engine = "any"
+description = "whatever language and tools the request asks for, or that fit it best. An agent sets them up"
+keywords = []
+suggests = []
+extensions = []
+source_folder = ""
+managed = ["sonio.json"]
+approved_packages = "approved-python-packages.txt"
+base_packages = []
+test_file = "{name}"
+criterion_test = "so that the name contains the text given for its criterion"
+scratch = "_aep_scratch.py"
+
+[programs]
+
+[commands]
+
+[guide]
+engineer = """
+Any language:
+- sonio.json in the project root says how this project is set up, built, tested and started. Sonio runs exactly these
+  commands to check your work. Change them if they are wrong or not complete.
+- run_command runs any program that is installed, in the command prompt of Windows (cmd): && and > work, single quotation
+  marks do not quote. It needs no input: use options such as --yes. Files that a command makes stay in the project, unless
+  .gitignore names them.
+- Install packages with the package manager of the language. If a whole tool is missing, download a portable version with
+  curl into "%SONIO_TOOLS%" and unpack it there with tar, each in its own folder. Its bin folder is then found by itself.
+  Always put quotation marks around paths in variables.
+- run_script always runs Python, whatever language the project has. Use it to calculate expected values.
+- Follow the usual folders and style of the language. Put folders with packages and compiled files into .gitignore.
+- A command line program answers --help with how to use it and exit code 0.
+"""
+tests = """
+- Use the usual test tool of the language and put tests where it expects them.
+- The test command in sonio.json has to print the name of every test that ran, so use its verbose option.
+- Test a command line program as a user runs it: start it as a process, and check its output and exit code.
+- A test has to fail if the program is wrong. Never print the name of a test without testing.
+"""
+design = """
+Choose the language that the request names. If it names none, take the one that fits best. Say in the overview which
+language, build tool and test tool the project uses. Name files as is usual for that language, and do not list files that
+its tools generate.
+"""

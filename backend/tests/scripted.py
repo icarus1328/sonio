@@ -51,6 +51,8 @@ class ScriptedProvider:
         title = (request.json_schema or {}).get("title", "")
         key = title if title in self.answers else request.messages[0].content[:60]
         queue = next((v for k, v in self.answers.items() if k in key and v), None)
+        if queue is None and title == "LanguageChoice":
+            return ChatResult('{"language": "python"}', [], "", 10, 5, 0, 1, 1, "stop")
         if queue is None:
             who, last = title or request.messages[0].content[:60], request.messages[-1].content[-1500:]
             raise AssertionError(f"No scripted answer for {who!r} after: {last}")

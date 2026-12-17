@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from aep.domain.errors import InvalidInputError
+from aep.execution.access import HELPERS
 from aep.execution.broker import InstallError
 from aep.execution.policy import Program
 from aep.security.static_scan import StaticFinding
@@ -19,7 +20,7 @@ from aep.testing.acceptance import AcceptanceReport
 from aep.testing.junit import TestCase, parse_jest, parse_node_junit
 from aep.testing.profile import Installer, Job, Profile, ToolchainError
 
-_SYNTAX = Path(__file__).with_name("node_syntax.mjs")
+_SYNTAX = HELPERS / "node_syntax.mjs"
 _REGISTRY = "https://registry.npmjs.org/"
 _SECTIONS = ("dependencies", "devDependencies", "optionalDependencies")
 _SKIPPED = {"node_modules", "dist", "build", "out", "coverage", "vendor", "tests", "test", "docs"}
@@ -397,6 +398,10 @@ class NodeToolchain:
             title = "vitest" if runner == "vitest" else "node --test"
             jobs.append(Job(command, folder, f"{prefix}.aep-junit.xml", read, title))
         return jobs
+
+    def scripts(self, workspace: Path) -> dict[str, dict[str, str]]:
+        """The scripts in the package.json of every package."""
+        return {p: _section(_manifest(workspace / p), "scripts") for p in _packages(workspace)}
 
     def programs(self, workspace: Path, files: list[str]) -> dict[str, str]:
         start = " ".join(self.profile.commands["start"])

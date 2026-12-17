@@ -1,5 +1,7 @@
 """The complete workflow with a scripted model: real database, git, processes and pytest runs."""
 
+import json
+import re
 import threading
 import time
 from pathlib import Path
@@ -144,7 +146,7 @@ def wait(c, workflow_id, *statuses, timeout=360):
 
 
 def start(c):
-    project = c.projects.create("Calculator")
+    project = c.projects.create("Calculator", language="python")
     return project, c.workflows.create(project.id, "Build a calculator that adds two numbers")
 
 
@@ -168,7 +170,7 @@ def test_success_is_verified_by_evidence_and_can_be_accepted(make, provider):
     evidence = {e.id: e for e in rows(c, Evidence, wf.id)}
     assert all(evidence[t.evidence_id].passed and evidence[t.evidence_id].commit_sha for t in tasks)
     report = rows(c, Deliverable, wf.id)[0].report
-    assert report["tests"]["passed"] == 3 and report["isolation"] == "low-integrity"
+    assert report["tests"]["passed"] == 3 and report["isolation"] == "container"
 
     ws = c.projects.workspace(project)
     repo = GitRepository(ws)
@@ -381,7 +383,7 @@ def test_what_the_specification_leaves_out_is_noticed(make, provider):
 
 
 def test_unapproved_packages_need_consent(make, provider):
-    c = make()
+    c = make(ask_for_packages=True)
     provider.script("RequirementsSpec", SPEC)
     provider.script("RequestCoverage", COVERED)
     provider.script("ArchitecturePlan", {**ARCHITECTURE, "packages": ["some-unknown-package", "sqlite3", "pytest"]})
@@ -599,7 +601,7 @@ def test_work_in_one_of_several_repositories(make, provider, tmp_path):
         "api/requirements.txt": "",
         "api/app/ops.py": "def total(a, b):\n    return a + b\n",
         "api/tests/test_ops.py": "from app.ops import total\n\n\ndef test_total():\n    assert total(1, 1) == 2\n",
-        "site/index.js": "export {}\n",
+        "site/notes.md": "Ideas\n",
     }
     for name, text in files.items():
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
@@ -613,8 +615,6 @@ def test_work_in_one_of_several_repositories(make, provider, tmp_path):
     provider.script("RequirementsSpec", SPEC)
     provider.script("RequestCoverage", COVERED)
     module = ARCHITECTURE["modules"][0]
-    forbidden = {**module, "path": "Frontend/page.py"}
-    provider.script("ArchitecturePlan", {**ARCHITECTURE, "modules": [forbidden]})  # sent back, then corrected
     provider.script("ArchitecturePlan", {**ARCHITECTURE, "modules": [{**module, "path": path}]})
     task = {**PLAN["milestones"][0]["tasks"][0], "files": [path]}
     provider.script("EngineeringPlan", {"milestones": [{"title": "Core", "tasks": [task]}]})
@@ -635,8 +635,7 @@ def test_work_in_one_of_several_repositories(make, provider, tmp_path):
     baseline = next(r for r in rows(c, TestRun, wf.id) if r.scope == "baseline")
     assert (baseline.passed, baseline.total) == (1, 1)  # the tests that the repository brought along
     seen = "\n".join(m.content for r in provider.requests for m in r.messages)
-    assert "files in frontend must not be changed" in seen
-    assert "backend/ is Python" in seen and "frontend/ cannot be built and tested here" in seen
+    assert "backend/ is Python" in seen
 
 
 def test_a_program_that_stays_wrong_is_not_verified(make, provider):
@@ -704,7 +703,7 @@ def test_the_main_engineer_builds_in_javascript(make, provider):
         call("write_file", path="src/calc.js", content=JS_CALC % "-"),
         tests,
         call("run_script", code="import { add } from './src/calc.js';\nconsole.log('value', add(2, 3));"),
-        call("run_command", command="node --version && whoami"),
+        call("run_command", command="node --version && echo and more"),
         call("run_command", command="node src/calc.js"),
         FINISH,
         FINISH,
@@ -717,7 +716,7 @@ def test_the_main_engineer_builds_in_javascript(make, provider):
     done = wait(c, wf.id)
     assert (done.verdict, done.error) == ("VERIFIED", None)
     seen = "\n".join(m.content for r in provider.requests for m in r.messages)
-    for shown in ("was saved but has", "value -1", "There is no shell", "(no output)"):
+    for shown in ("was saved but has", "value -1", "and more", "(no output)"):
         assert shown in seen, shown
     tasks = rows(c, Task, wf.id)
     assert [(t.role, t.attempts) for t in tasks] == [("main_engineer", 1)]
@@ -725,7 +724,7 @@ def test_the_main_engineer_builds_in_javascript(make, provider):
 
 
 def test_packages_that_an_agent_wants_need_consent(make, provider):
-    c = make(main_agent_modules=8)
+    c = make(main_agent_modules=8, ask_for_packages=True)
     provider.script("RequirementsSpec", SPEC)
     provider.script("RequestCoverage", COVERED)
     provider.script("ArchitecturePlan", ARCHITECTURE)
@@ -765,3 +764,91 @@ def test_a_deleted_project_leaves_nothing_behind(make, provider):
             assert s.scalar(sql(f"SELECT count(*) FROM {table}")) == 0, table
         assert s.scalar(sql("SELECT count(*) FROM checkpoints WHERE thread_id = :w"), {"w": wf.id}) == 0
     assert [p.id for p in c.projects.all_projects()] == [other.id]
+
+
+BATCH = '@echo off\nif "%1"=="--help" (echo usage: calc A B& exit /b 0)\nset /a r=%1 {op} %2\necho %r%\n'
+BATCH_TESTS = """@echo off
+for /f %%r in ('call calc.bat 2 3') do if "%%r"=="5" (echo ok AC1_{id}_adds) else (echo FAIL AC1_{id}_adds& exit /b 1)
+call calc.bat --help >nul && echo ok AC2_{id}_help
+"""
+
+
+def test_a_language_that_sonio_does_not_know(make, provider):
+    """An agent sets the project up, and its own commands decide. Here the language is batch, which is always there."""
+    c = make()  # even where a team is usual, one engineer does everything
+    provider.script("LanguageChoice", {"language": "Batch"})
+    provider.script("RequirementsSpec", SPEC)
+    provider.script("RequestCoverage", COVERED)
+    module = {"path": "calc.bat", "purpose": "Maths", "public_interface": ["calc A B"], "uses": []}
+    provider.script("ArchitecturePlan", {**ARCHITECTURE, "modules": [module]})
+    manifest = {
+        "language": "Batch",
+        "setup": ['if not exist "%USERPROFILE%\\package" (echo x>"%USERPROFILE%\\package")'],
+        "build": ["if not exist calc.bat exit 1"],
+        "test": ["call test\\run.bat"],
+        "start": [{"command": "calc.bat"}],
+    }
+    muddle = call("write_file", path="muddle.bat", content="rem")
+    gives_up = [DegenerateOutputError("It repeats itself")] * 3
+    provider.script("prepare a project", muddle, *gives_up)
+    provider.script(
+        "prepare a project",
+        FINISH,  # refused: nothing is set up
+        call("run_command", command="echo out/>.gitignore && mkdir out && echo x>out\\big.bin && echo rem>calc.bat"),
+        call("write_file", path="sonio.json", content=json.dumps(manifest)),
+        call("write_file", path="test/run.bat", content="@echo nothing yet\n"),
+        FINISH,  # refused: the output names no test
+        lambda r: call(
+            "write_file",
+            path="test/run.bat",
+            content=f"@echo ok {re.search(r'AC0_[0-9a-f]{8}', r.messages[1].content)[0]}\n",
+        ),
+        FINISH,
+    )
+
+    def tests(r):
+        tag = re.search(r"AC1_([0-9a-f]{8})", r.messages[1].content)[1]
+        return call("write_file", path="test/run.bat", content=BATCH_TESTS.replace("{id}", tag))
+
+    provider.script(
+        "build a whole piece",
+        call("write_file", path="calc.bat", content=BATCH.replace("{op}", "-")),
+        FINISH,  # refused: no tests
+        tests,
+        FINISH,  # refused: the test fails
+        call("write_file", path="calc.bat", content=BATCH.replace("{op}", "+")),
+        FINISH,
+    )
+    scenario = {"demand": "adds two numbers", "files": [], "steps": [step("2", "3", shows=["5"])]}
+    provider.script("TrialPlan", {"scenarios": [scenario]})
+    provider.script("ReviewReport", {"findings": []})
+    project = c.projects.create("Calculator")
+    wf = c.workflows.create(project.id, "Build a calculator as a batch file that adds two numbers")
+    done = wait(c, wf.id)
+    assert (done.verdict, done.error) == ("VERIFIED", None)
+    seen = "\n".join(m.content for r in provider.requests for m in r.messages)
+    for shown in (
+        "sonio.json does not exist",
+        "No test has a name that contains: AC1_",
+        "FAIL AC1_",
+        "$ call test\\run.bat",
+        "contains AC0_",
+        "An earlier attempt was set aside",
+    ):
+        assert shown in seen, shown
+    assert {x.status for x in rows(c, AcceptanceCriterion, wf.id)} == {"VERIFIED"}
+    assert [(t.role, t.kind) for t in rows(c, Task, wf.id)] == [("main_engineer", "implementation")]
+    report = rows(c, Deliverable, wf.id)[0].report
+    assert report["language"] == "Batch"
+    files = GitRepository(c.projects.workspace(project)).tracked_files()
+    assert {f for f in files if not f.startswith("docs/")} == {
+        ".gitignore",
+        "README.md",
+        "calc.bat",
+        "sonio.json",
+        "test/run.bat",
+    }
+    sandbox = c.broker.sandbox(c.projects.workspace(project)).root
+    assert list(c.settings.sandboxes_dir.iterdir()) == [sandbox]
+    c.projects.delete(project.id)
+    assert list(c.settings.sandboxes_dir.iterdir()) == []

@@ -21,15 +21,15 @@ def find_programs(workspace: Path, files: list[str]) -> list[str]:
     readers = [f for f, tree in trees.items() if _reads_command_line(tree)]
     if not readers:
         return []
-    names = {_module(f).rsplit(".", 1)[-1] for f in readers}
-    starters = [f for f, tree in trees.items() if f.endswith("__main__.py") or _has_guard(tree)]
+    names = {module_of(f).rsplit(".", 1)[-1] for f in readers}
+    starters = [f for f, tree in trees.items() if f.endswith("__main__.py") or has_guard(tree)]
     started = [f for f in starters if f in readers or _imported(trees[f]) & names]
     # A package's __main__.py is the intended way to start it.
     ordered = sorted(started or readers, key=lambda f: (not f.endswith("__main__.py"), f))
-    return [_module(f) for f in ordered]
+    return [module_of(f) for f in ordered]
 
 
-def _module(file: str) -> str:
+def module_of(file: str) -> str:
     return file.removesuffix(".py").removesuffix("/__main__").replace("/", ".")
 
 
@@ -44,7 +44,7 @@ def _reads_command_line(tree: ast.Module) -> bool:
     return False
 
 
-def _has_guard(tree: ast.Module) -> bool:
+def has_guard(tree: ast.Module) -> bool:
     return any(isinstance(n, ast.If) and "__name__" in ast.unparse(n.test) for n in tree.body)
 
 
