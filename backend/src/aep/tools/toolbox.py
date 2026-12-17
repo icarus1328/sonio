@@ -56,13 +56,15 @@ SPECS = {
         _spec(
             "run_command",
             "Run one command in the project and return its output and exit code, for example to start the program as "
-            "its user would, or to run one test file. Programs of this project's language are allowed, such as python, "
-            "pytest, node, npm and tsc. It runs in a temporary copy: changes it makes to files are discarded, so "
-            "change files with the other tools, and use run_script for several steps on the same data. There is no "
-            "shell: no cd, &&, pipes or redirects. It is stopped after 60 seconds, so do not start servers with it. "
-            "An exception is installing a package with `npm install <name>` or `pip install <name>`, which stays.",
-            optional=("folder",),
-            command="The program and its arguments",
+            "its user would, to install packages, or to run one test file. Any program of this computer can be used, "
+            "in the command prompt of Windows, so && and > work. Python and JavaScript projects run in a copy: "
+            "only packages installed with `pip install <name>` or `npm install <name>` stay, so change files with "
+            "the other tools. In projects with a sonio.json, files that a command makes stay. Nothing outside the "
+            "project can be changed. It ends after 2 minutes, unless you allow more. Do not start "
+            "servers that never end.",
+            optional=("folder", "seconds"),
+            command="The command line",
+            seconds="How long it may take, at most 900, for long downloads and builds",
             folder="Folder of the project to run it in. Leave it out for the project root",
         ),
         _spec(
@@ -114,7 +116,7 @@ class Actions:
     run_script: Callable[[str], ToolResult]  # takes the path of a script in the project
     check_finish: Callable[[], str | None] = lambda: None  # always refuses
     check_quality: Callable[[], str | None] = lambda: None  # refuses a limited number of times
-    run_command: Callable[[str, str], ToolResult] = lambda command, folder: ToolResult(False, "Not available.")
+    run_command: Callable[[str, str, float], ToolResult] = lambda *_: ToolResult(False, "Not available.")
     syntax_problem: Callable[[str, str], str | None] = lambda path, content: (
         python_syntax_problem(path, content) if path.endswith(".py") else None
     )
@@ -140,6 +142,7 @@ class Toolbox:
             return ToolResult(False, f"There is no tool '{name}'. Available: {', '.join(s.name for s in self.specs)}.")
         arguments = _renamed(SPECS[name], arguments)
         required = SPECS[name].parameters["required"]
+        arguments = {k: str(v) if isinstance(v, int) else v for k, v in arguments.items()}
         missing = [k for k in required if not isinstance(arguments.get(k), str)]
         if missing:
             return ToolResult(False, f"{name} needs these text arguments: {', '.join(missing)}.")
@@ -245,10 +248,11 @@ class Toolbox:
         self._unchanged_result = self._actions.run_tests()
         return self._unchanged_result
 
-    def _run_command(self, command: str, folder: str = "") -> ToolResult:
+    def _run_command(self, command: str, folder: str = "", seconds: str = "") -> ToolResult:
+        limit = float(seconds) if seconds.strip().isdecimal() and int(seconds) else 120.0
         self._unchanged_result = None  # it may install a package
         folder = folder.strip().replace("\\", "/").strip("/")
-        return self._actions.run_command(command, "" if folder == "." else folder)
+        return self._actions.run_command(command.strip().removeprefix("$ "), "" if folder == "." else folder, limit)
 
     def _run_script(self, code: str) -> ToolResult:
         # A workspace file, so that it runs under the same isolation and can import the project.

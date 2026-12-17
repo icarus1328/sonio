@@ -1,8 +1,12 @@
-"""Windows process isolation: a low-integrity token plus a Job Object, without administrator rights.
+"""Windows process isolation without administrator rights: an AppContainer, a Job Object, and nothing else.
 
-Enforced by the operating system: no writes outside locations labelled low integrity, bounded memory and process
-count, and termination of the whole process tree. Not enforced: reading files the user can read, and network use.
-In job-only mode, which the developer has to allow explicitly, writes are not restricted either.
+Enforced by the operating system: code opens only its own folder, the project it belongs to (reading) and installed
+programs. It cannot open the user's files, stored sign-ins, the folders of other projects, or anything that listens on
+this computer, and it has the internet only when asked for. Memory and processes are bounded, and a run ends with its
+whole process tree.
+
+The developer can allow weaker modes explicitly. A low-integrity token only prevents writing elsewhere, and job-only
+restricts nothing but resources.
 """
 
 import contextlib
@@ -17,18 +21,11 @@ from pathlib import Path
 from typing import Any, BinaryIO, Protocol
 
 from aep.domain.errors import IsolationUnavailableError
+from aep.execution import appcontainer
+from aep.execution.access import ALL_CONTAINERS, Programs, current_user_sid, grant, java_home, may_read, show_existence
+from aep.execution.drive import Drive
 
 _LOW, MEDIUM = 0x1000, 0x2000
-
-
-def current_user_sid() -> str:
-    import win32api
-    import win32con
-    import win32security
-
-    token = win32security.OpenProcessToken(win32api.GetCurrentProcess(), win32con.TOKEN_QUERY)
-    user, _ = win32security.GetTokenInformation(token, win32security.TokenUser)
-    return str(win32security.ConvertSidToStringSid(user))
 
 
 def integrity_level(path: Path) -> int | None:
@@ -45,6 +42,7 @@ def integrity_level(path: Path) -> int | None:
 
 
 class IsolationMode(StrEnum):
+    CONTAINER = "container"
     LOW_INTEGRITY = "low-integrity"
     JOB_ONLY = "job-only"
 
@@ -66,11 +64,51 @@ class ProcessResult:
     truncated: bool
 
 
-class Isolation(Protocol):
-    mode: IsolationMode
+class Attached:
+    """A running process that somebody uses: it gets input, and shows which processes belong to it."""
 
-    def open(self, folder: Path) -> None: ...
+    def __init__(self, writer: Any, job: Any) -> None:
+        self._writer, self._job = writer, job
+        self._lock = threading.Lock()
+        self._open = True
+
+    def send(self, data: bytes) -> None:
+        import pywintypes
+        import win32file
+
+        with self._lock:
+            if self._open:
+                with contextlib.suppress(pywintypes.error):  # it no longer reads
+                    win32file.WriteFile(self._writer, data)
+
+    def processes(self) -> set[int]:
+        import win32job
+
+        with self._lock:
+            if not self._open:
+                return set()
+            return set(win32job.QueryInformationJobObject(self._job, win32job.JobObjectBasicProcessIdList))
+
+    def close(self) -> None:
+        """Afterwards nothing is sent any more. The process has ended, so that no sender is waiting for it."""
+        with self._lock:
+            self._open = False
+            self._writer.Close()
+
+
+class Isolation(Protocol):
+    """`owner` is whom code belongs to. Code of different owners is separated if `separates` is set."""
+
+    mode: IsolationMode
+    separates: bool
+
+    def open(self, folder: Path, owner: str) -> None: ...
+    def share(self, folder: Path, owner: str) -> None: ...
     def protect(self, folder: Path) -> None: ...
+    def forget(self, owner: str) -> None: ...
+    def search_path(self, path: str, owner: str) -> str: ...
+    def for_java(self, cwd: Path, env: Mapping[str, str], folders: Sequence[Path]) -> tuple[Path, dict[str, str]]: ...
+    def close(self) -> None: ...
 
     def run(
         self,
@@ -81,25 +119,58 @@ class Isolation(Protocol):
         limits: Limits,
         sink: BinaryIO,
         cancelled: Callable[[], bool],
+        attach: Callable[[Attached], None] | None = None,
+        *,
+        owner: str,
+        network: bool = False,
     ) -> ProcessResult: ...
 
 
 class WindowsIsolation:
-    def __init__(self, mode: IsolationMode = IsolationMode.LOW_INTEGRITY) -> None:
+    """`platform` is the folder of the platform itself, and `programs` one in it for copies of installed programs."""
+
+    def __init__(self, mode: IsolationMode, platform: Path, programs: Path) -> None:
         if sys.platform != "win32":
             raise IsolationUnavailableError("Windows process isolation requires Windows.")
         self.mode = mode
+        self.separates = mode is IsolationMode.CONTAINER
+        self._platform = platform
+        self._programs = Programs(programs, platform / "tools")
+        self._drive = Drive(platform)
+        self._sids: dict[str, str] = {}
         # Handles are inheritable while a process is being created; serialise so none leaks into another child.
         self._create_lock = threading.Lock()
 
-    def open(self, folder: Path) -> None:
-        """Let confined code write to an empty folder."""
-        if self.mode is IsolationMode.LOW_INTEGRITY:
+    def _sid(self, owner: str) -> str:
+        if owner not in self._sids:
+            self._sids[owner] = appcontainer.register(f"sonio.{owner}")
+        return self._sids[owner]
+
+    def open(self, folder: Path, owner: str) -> None:
+        """Let confined code of an owner write to an empty folder."""
+        if self.mode is IsolationMode.CONTAINER:
+            grant(folder, self._sid(owner), "M")
+            if folder.is_relative_to(self._platform):
+                for parent in folder.parents:
+                    show_existence(parent)
+                    if parent == self._platform:
+                        break
+        elif self.mode is IsolationMode.LOW_INTEGRITY:
             self._label(folder, "L")
+
+    def share(self, folder: Path, owner: str) -> None:
+        """Let confined code of an owner read a folder, such as installed packages. Other modes allow that anyway."""
+        if self.mode is IsolationMode.CONTAINER and not may_read(folder, self._sid(owner)):
+            grant(folder, self._sid(owner), "RX")
+
+    def forget(self, owner: str) -> None:
+        if self.mode is IsolationMode.CONTAINER:
+            self._sids.pop(owner, None)
+            appcontainer.unregister(f"sonio.{owner}")
 
     def protect(self, folder: Path) -> None:
         """Make sure that confined code cannot write to a folder. Earlier versions let it write to projects."""
-        if self.mode is IsolationMode.LOW_INTEGRITY and integrity_level(folder) == _LOW:
+        if self.mode is not IsolationMode.JOB_ONLY and integrity_level(folder) == _LOW:
             self._label(folder, "M")
 
     @staticmethod
@@ -128,14 +199,31 @@ class WindowsIsolation:
         limits: Limits,
         sink: BinaryIO,
         cancelled: Callable[[], bool],
+        attach: Callable[[Attached], None] | None = None,
+        *,
+        owner: str,
+        network: bool = False,
     ) -> ProcessResult:
         import win32event
         import win32process
 
+        sid = None
+        if self.mode is IsolationMode.CONTAINER:
+            sid = self._sid(owner)
+            executable = Path(self._programs.reachable(str(executable), sid))
+            if not may_read(executable, sid, ALL_CONTAINERS):
+                raise IsolationUnavailableError(
+                    f"Confined code may not open {executable}. Install the program for all users, in C:\\Program Files."
+                )
+            args = [self._programs.reachable(a, sid) for a in args]
+            env = self._in_container(env, sid)
         started = time.monotonic()
         job = _create_job(limits)
         with self._create_lock:
-            process, reader = self._spawn(executable, args, cwd, env, job)
+            process, reader, writer = self._spawn(executable, args, cwd, env, job, attach is not None, sid, network)
+        attached = Attached(writer, job) if writer else None
+        if attach and attached:
+            attach(attached)
         pump = _OutputPump(reader, sink, limits.max_output_bytes)
         pump.start()
         outcome = "exited"
@@ -151,6 +239,8 @@ class WindowsIsolation:
         finally:
             # Also ends children that outlive the main process, which would otherwise hold the pipe open.
             _terminate(job)
+            if attached:
+                attached.close()
             win32event.WaitForSingleObject(process, 5000)
             pump.join(5)
         return ProcessResult(
@@ -161,14 +251,51 @@ class WindowsIsolation:
             truncated=pump.truncated,
         )
 
+    def search_path(self, path: str, owner: str) -> str:
+        """Places from which code can start the programs in a search path."""
+        return self._search_path(path, self._sid(owner)) if self.mode is IsolationMode.CONTAINER else path
+
+    def for_java(self, cwd: Path, env: Mapping[str, str], folders: Sequence[Path]) -> tuple[Path, dict[str, str]]:
+        """The working directory and variables with which Java works in a container. `folders` are those it uses."""
+        if self.mode is not IsolationMode.CONTAINER or not cwd.is_relative_to(self._platform):
+            return cwd, dict(env)
+        installed, copied = java_home(), self._programs.java()
+        for folder in (*folders, Path(copied or cwd)):
+            self._drive.allow(folder)
+        changed = {k: v.replace(str(installed), copied) if copied else v for k, v in env.items()}
+        return Path(self._drive.through(str(cwd))), {k: self._drive.through(v) for k, v in changed.items()}
+
+    def close(self) -> None:
+        self._drive.close()
+
+    def _search_path(self, path: str, sid: str) -> str:
+        return ";".join(dict.fromkeys(self._programs.reachable(p, sid) for p in path.split(";") if p))
+
+    def _in_container(self, env: Mapping[str, str], sid: str) -> dict[str, str]:
+        helpers = self._programs.helpers()
+        node = f'--preserve-symlinks --preserve-symlinks-main --require "{(helpers / "node_paths.cjs").as_posix()}"'
+        return {
+            **env,
+            "PATH": self._search_path(env.get("PATH", ""), sid),
+            "NODE_OPTIONS": f"{env.get('NODE_OPTIONS', '')} {node}".strip(),
+            "PYTHONPATH": ";".join(filter(None, [env.get("PYTHONPATH"), str(helpers)])),
+        }
+
     def _spawn(
-        self, executable: Path, args: Sequence[str], cwd: Path, env: Mapping[str, str], job: Any
-    ) -> tuple[Any, Any]:
+        self,
+        executable: Path,
+        args: Sequence[str],
+        cwd: Path,
+        env: Mapping[str, str],
+        job: Any,
+        takes_input: bool,
+        sid: str | None,
+        network: bool,
+    ) -> tuple[Any, Any, Any]:
         import pywintypes
         import win32api
         import win32con
         import win32file
-        import win32job
         import win32pipe
         import win32process
         import win32security
@@ -177,10 +304,27 @@ class WindowsIsolation:
         inherit.bInheritHandle = True
         reader, writer = win32pipe.CreatePipe(inherit, 0)
         win32api.SetHandleInformation(reader, win32con.HANDLE_FLAG_INHERIT, 0)
-        nul = win32file.CreateFile("NUL", win32con.GENERIC_READ, 3, inherit, win32con.OPEN_EXISTING, 0, None)
+        keyboard = None
+        if takes_input:
+            source, keyboard = win32pipe.CreatePipe(inherit, 2**20)  # room, so that sending never has to wait
+            win32api.SetHandleInformation(keyboard, win32con.HANDLE_FLAG_INHERIT, 0)
+        else:
+            source = win32file.CreateFile("NUL", win32con.GENERIC_READ, 3, inherit, win32con.OPEN_EXISTING, 0, None)
+        if sid:
+            try:
+                process, thread = appcontainer.create_process(
+                    sid, executable, args, cwd, env, (int(source), int(writer)), network=network
+                )
+            except IsolationUnavailableError:
+                reader.Close()
+                raise
+            finally:
+                writer.Close()
+                source.Close()
+            return self._confine(job, pywintypes.HANDLE(process), pywintypes.HANDLE(thread)), reader, keyboard
         startup = win32process.STARTUPINFO()
         startup.dwFlags = win32con.STARTF_USESTDHANDLES
-        startup.hStdInput, startup.hStdOutput, startup.hStdError = nul, writer, writer
+        startup.hStdInput, startup.hStdOutput, startup.hStdError = source, writer, writer
         flags = win32con.CREATE_SUSPENDED | win32con.CREATE_NO_WINDOW | win32con.CREATE_UNICODE_ENVIRONMENT
         command = subprocess.list2cmdline([str(executable), *args])
         try:
@@ -192,14 +336,23 @@ class WindowsIsolation:
             raise IsolationUnavailableError(f"Could not start {executable.name}: {exc.strerror}") from exc
         finally:
             writer.Close()
-            nul.Close()
+            source.Close()
+        return self._confine(job, process, thread), reader, keyboard
+
+    @staticmethod
+    def _confine(job: Any, process: Any, thread: Any) -> Any:
+        """Put a suspended process into its job before it runs."""
+        import pywintypes
+        import win32job
+        import win32process
+
         try:
             win32job.AssignProcessToJobObject(job, process)
         except pywintypes.error as exc:
             win32process.TerminateProcess(process, 1)
             raise IsolationUnavailableError(f"Could not confine the process: {exc.strerror}") from exc
         win32process.ResumeThread(thread)
-        return process, reader
+        return process
 
     def _token(self) -> Any:
         import ntsecuritycon

@@ -7,13 +7,14 @@ import { api } from "@/lib/api";
 import { useAction, useApi } from "@/lib/hooks";
 import type { GitHubRepository, GitHubStatus, Project, RequirementMessage } from "@/lib/types";
 import { Icon } from "./icons";
+import { PARALLEL, TeamChoice } from "./TeamChoice";
 import { ErrorNote } from "./ui";
 
 type Source = { location: string; folder: string };
 const EMPTY: Source = { location: "", folder: "" };
 const MAX_SOURCES = 8;
 const EXAMPLES = ["backend", "frontend", "database"];
-const LANGUAGES = { "": "Decide from the request", python: "Python", javascript: "JavaScript", typescript: "TypeScript" };
+const LANGUAGES = { "": "Decide from the request", python: "Python", javascript: "JavaScript", typescript: "TypeScript", any: "Another language, as the request says" };
 
 /** One project can consist of several repositories. Each one becomes a folder of the project. */
 function Repositories({ sources, onChange }: { sources: Source[]; onChange: (sources: Source[]) => void }) {
@@ -72,7 +73,7 @@ function Repositories({ sources, onChange }: { sources: Source[]; onChange: (sou
       )}
       <p className="muted small">
         {several && "Without a folder name, the name of the repository is used. "}
-        Sonio works on a copy and never changes the originals. Agents write and test Python, JavaScript and TypeScript. They can read repositories in other languages, but not change them.
+        Sonio works on a copy and never changes the originals. Repositories can be in any language: agents find out how to build and test them.
       </p>
       <p className="muted small">
         {account ? (
@@ -94,7 +95,7 @@ export function NewWork() {
   const [request, setRequest] = useState("");
   const [sources, setSources] = useState<Source[]>([EMPTY]);
   const [approve, setApprove] = useState(false);
-  const [team, setTeam] = useState(false);
+  const [team, setTeam] = useState(PARALLEL);
   const [language, setLanguage] = useState<keyof typeof LANGUAGES>("");
 
   // A requirement from the generator fills the form. Starting stays the developer's decision.
@@ -128,9 +129,7 @@ export function NewWork() {
         language: (origin === "new" && language) || null,
       });
       try {
-        if (approve || team) {
-          await api(`/projects/${project.id}/settings`, "PATCH", { require_plan_approval: approve, team });
-        }
+        await api(`/projects/${project.id}/settings`, "PATCH", { require_plan_approval: approve, ...team });
         await api(`/projects/${project.id}/workflows`, "POST", { request });
       } finally {
         router.push(`/projects/${project.id}`); // the project exists even if the work could not start
@@ -180,17 +179,12 @@ export function NewWork() {
           </select>
         </label>
       )}
+      <TeamChoice value={team} onChange={setTeam} />
       <div className="row spread">
-        <div className="stack" style={{ gap: 6 }}>
-          <label className="row small">
-            <input type="checkbox" checked={approve} onChange={(e) => setApprove(e.target.checked)} />
-            Ask me to approve the plan before coding
-          </label>
-          <label className="row small">
-            <input type="checkbox" checked={team} onChange={(e) => setTeam(e.target.checked)} />
-            Use the whole team, also for small work
-          </label>
-        </div>
+        <label className="row small">
+          <input type="checkbox" checked={approve} onChange={(e) => setApprove(e.target.checked)} />
+          Ask me to approve the plan before coding
+        </label>
         <button className="button primary" disabled={busy}>
           {!busy ? "Start work" : origin === "imported" ? "Copying the code" : "Starting"}
         </button>

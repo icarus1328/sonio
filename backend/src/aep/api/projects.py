@@ -21,12 +21,13 @@ class ProjectIn(BaseModel):
     name: str = Field(min_length=1, max_length=100)
     objective: str = Field("", max_length=20_000)
     sources: list[SourceIn] = []
-    language: Literal["python", "javascript", "typescript"] | None = None  # None lets the request decide
+    language: Literal["python", "javascript", "typescript", "any"] | None = None  # None lets the request decide
 
 
 class ProjectSettings(BaseModel):
     require_plan_approval: bool | None = None
     team: bool | None = None  # always several agents, also for small work
+    parallel: int | None = Field(None, ge=1, le=8)  # how many of them work at the same time
 
 
 @router.get("")
@@ -58,6 +59,7 @@ def get_project(project_id: str, c: ContainerDep) -> dict[str, Any]:
 
 @router.delete("/{project_id}", status_code=204)
 def delete_project(project_id: str, c: ContainerDep) -> None:
+    c.live.close(project_id)  # a program that still runs would keep the folder busy
     c.projects.delete(project_id)
 
 

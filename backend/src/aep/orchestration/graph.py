@@ -11,6 +11,7 @@ from aep.orchestration.delivery import DeliveryNodes
 from aep.orchestration.engineering import EngineeringNodes
 from aep.orchestration.planning import PlanningNodes
 from aep.orchestration.services import Services, State
+from aep.orchestration.team import TeamNodes
 from aep.orchestration.trial import TrialNodes
 
 Node = Callable[[State], State]
@@ -26,6 +27,7 @@ STAGES = {
     "implement": "Implementing",
     "verify": "Verifying",
     "repair": "Repairing",
+    "team": "Several agents work at the same time",
     "review": "Reviewing",
     "address_review": "Addressing review findings",
     "trial": "Trying out the program",
@@ -36,13 +38,14 @@ STAGES = {
 
 
 def build_graph(services: Services, checkpointer: BaseCheckpointSaver[Any], wrap: Callable[[str, Node], Node]) -> Any:
-    planning = PlanningNodes(services)
     engineering = EngineeringNodes(services)
+    planning = PlanningNodes(services, engineering)
     delivery = DeliveryNodes(services, engineering)
     trial = TrialNodes(services, engineering)
+    team = TeamNodes(services, engineering)
     nodes: dict[str, Node] = {}
     for name in STAGES:
-        owner = next(o for o in (planning, engineering, delivery, trial) if hasattr(o, name))
+        owner = next(o for o in (planning, engineering, team, delivery, trial) if hasattr(o, name))
         nodes[name] = getattr(owner, name)
 
     graph = StateGraph(State)
@@ -51,9 +54,8 @@ def build_graph(services: Services, checkpointer: BaseCheckpointSaver[Any], wrap
     sequence = [START, "prepare", "requirements", "architecture", "environment", "plan", "approve_plan", "dispatch"]
     for a, b in pairwise(sequence):
         graph.add_edge(a, b)
-    graph.add_conditional_edges(
-        "dispatch", lambda s: "implement" if s.get("task_id") else "review", ["implement", "review"]
-    )
+    graph.add_conditional_edges("dispatch", engineering.after_dispatch, ["implement", "team", "review"])
+    graph.add_edge("team", "review")
     graph.add_edge("implement", "verify")
     graph.add_conditional_edges("verify", engineering.after_verify, ["dispatch", "repair"])
     graph.add_edge("repair", "verify")

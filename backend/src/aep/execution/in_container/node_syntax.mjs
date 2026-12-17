@@ -52,7 +52,7 @@ for (const [path, text] of folder ? sources(folder) : await given()) {
   }
 }
 if (folder) {
-  for (const problem of Object.values(problems)) console.log(problem);
+  for (const [path, problem] of Object.entries(problems)) console.log(problem.includes(path) ? problem : `${path}: ${problem}`);
   process.exitCode = Object.keys(problems).length ? 1 : 0;
 } else {
   process.stdout.write(JSON.stringify(problems));

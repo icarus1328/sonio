@@ -22,7 +22,7 @@ test = ["python", "-m", "pytest", "-q", "--tb=short", "-p", "no:cacheprovider", 
 start = ["python", "-m"]
 
 [companions]
-fastapi = ["httpx"]
+fastapi = ["httpx", "uvicorn"]
 
 [guide]
 engineer = """

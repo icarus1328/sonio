@@ -284,6 +284,7 @@ class EvaluationRunner:
                 return self._check(workspace, case.checks, "All hidden checks passed")
             finally:
                 shutil.rmtree(workspace, ignore_errors=True)
+                self._broker.forget(workspace)
 
         return evaluate
 
@@ -295,6 +296,7 @@ class EvaluationRunner:
                 return self._check(workspace, case.checks, summary)
             finally:
                 shutil.rmtree(workspace, ignore_errors=True)
+                self._broker.forget(workspace)
 
         return evaluate
 

@@ -127,6 +127,8 @@ main { padding: 28px 36px calc(var(--dock) + 56px); max-width: 1640px; width: 10
 .link:hover:enabled { text-decoration-color: var(--text); }
 .link:disabled { opacity: 0.45; cursor: default; }
 .field { display: grid; gap: 6px; }
+.team-choice { display: flex; gap: 14px; align-items: end; }
+.team-choice .field:first-child { flex: 1; }
 .field > span { font-size: 13px; color: var(--muted); }
 .field input, .field textarea, .field select, select.inline { width: 100%; background: var(--surface); border: 1px solid transparent; border-bottom-color: var(--edge); border-radius: 0; padding: 9px 12px; }
 :is(.field input, .field textarea, .field select, select.inline):hover { background-color: var(--raised); }
@@ -294,6 +296,20 @@ progress::-moz-progress-bar { background: var(--accent); }
 .providers .status { color: var(--tone); }
 .dialog { width: min(560px, calc(100vw - 24px)); max-height: calc(100dvh - 32px); overflow: auto; margin: auto; padding: 24px; border: 1px solid var(--line); background: var(--bg); color: var(--text); box-shadow: 0 24px 80px #000; }
 .dialog[open] { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; }
+.dialog.wide { width: min(860px, calc(100vw - 24px)); }
+.button.icon { display: inline-flex; align-items: center; justify-content: center; padding: 7px 10px; }
+.button.icon svg { fill: currentColor; }
+[hidden] { display: none !important; }
+.programs { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
+.programs li { display: flex; align-items: center; border-bottom: 1px solid var(--line); }
+.programs button { flex: 1; min-width: 0; min-height: 44px; display: flex; flex-wrap: wrap; gap: 2px 12px; align-items: baseline; justify-content: space-between; padding: 10px 12px; border: 0; background: none; color: inherit; font: inherit; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.programs button:hover { background: var(--surface); }
+.programs button[aria-pressed="true"] { background: var(--raised); box-shadow: inset 2px 0 var(--accent); }
+.programs a { padding: 12px; }
+.run-line { align-items: end; flex-wrap: nowrap; }
+.run-line .field { flex: 1; min-width: 0; }
+.run-line .button { min-height: 40px; }
+.screen { height: min(380px, 44dvh); padding: 14px 16px; background: var(--surface); white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
 .dialog::backdrop { background: #03050799; backdrop-filter: blur(6px); }
 .dialog .foot { border-top: 1px solid var(--line); padding-top: 16px; }
 .picker { list-style: none; margin: 0; padding: 0; max-height: min(340px, 42dvh); overflow: auto; }

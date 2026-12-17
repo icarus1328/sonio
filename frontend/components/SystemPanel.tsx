@@ -74,6 +74,7 @@ export function Instruments() {
     setSamples(history);
   }, [r]);
   const active = r?.inference.active[0];
+  const calls = r?.inference.active.length ?? 0;
   const waiting = r?.inference.waiting.length ?? 0;
   const standard = models.data?.assignments.find((a) => a.role === "default");
   const model = models.data?.models.find((m) => m.id === standard?.model_id);
@@ -93,7 +94,7 @@ export function Instruments() {
         </div>
       </Readout>
       <div className="state">
-        <strong>{error ? "No connection" : !r ? "Connecting" : active ? active.label : "Standing by"}</strong>
+        <strong>{error ? "No connection" : !r ? "Connecting" : calls > 1 ? `${calls} agents use the model at the same time` : active ? active.label : "Standing by"}</strong>
         <span className="muted num">
           {error ? "The backend does not respond." : active ? `Working for ${Math.round(active.seconds)} s` : r ? "The model is idle." : ""}
         </span>

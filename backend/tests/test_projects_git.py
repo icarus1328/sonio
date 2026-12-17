@@ -53,16 +53,14 @@ def test_import_rejects_bad_paths(projects, bad):
         projects.create("X", sources=[(bad, "")])
 
 
-def test_a_repository_without_a_known_language_is_refused(projects, settings, tmp_path):
+def test_a_repository_in_any_language_can_be_imported(projects, tmp_path):
     other = tmp_path / "site"
     other.mkdir()
     git(other, "init", "-q")
     (other / "main.rs").write_text("fn main() {}")
     git(other, "add", "-A")
     git(other, "commit", "-qm", "first")
-    with pytest.raises(InvalidInputError, match="build and test"):
-        projects.create("Site", sources=[(str(other), "")])
-    assert list(settings.projects_dir.iterdir()) == []
+    assert projects.create("Site", sources=[(str(other), "")]).toolchain == "any"
 
 
 def test_failed_import_leaves_nothing_behind(projects, settings, tmp_path):
@@ -199,10 +197,10 @@ def test_several_repositories_become_one_project_with_their_history(projects, tm
     repo = GitRepository(ws)
     files = ["README.md", "backend/app/calc.py", "backend/requirements.txt", "shop-site/index.js"]
     assert repo.tracked_files() == files
-    assert repo.status() == [] and project.base_branch == "main" and project.toolchain == "python"
+    assert repo.status() == [] and project.base_branch == "main" and project.toolchain == "python+any"
     assert {c["subject"] for c in repo.log()} >= {"start of shop-api", "start of shop-site", "Create project"}
     described = [(s["folder"], s["branch"], s["languages"]) for s in project.sources]
-    assert described == [("backend", "trunk", ["python"]), ("shop-site", "main", [])]
+    assert described == [("backend", "trunk", ["python"]), ("shop-site", "main", ["any"])]
     assert project.sources[0]["commit"] == GitRepository(api).head()
     python = TOOLCHAINS["python"]
     assert python.parts(ws) == ["backend"] and python.declared_packages(ws) == ["fastapi"]
@@ -220,10 +218,7 @@ def test_one_unusable_repository_leaves_nothing_behind(projects, settings, tmp_p
     good = repository(tmp_path / "good", {"a.py": "x = 1\n"})
     with pytest.raises(InvalidInputError, match="neither a GitHub link"):
         projects.create("X", sources=[(str(good), ""), ("C:/does/not/exist", "")])
-    js = [repository(tmp_path / n, {"a.js": "1"}) for n in ("one", "two")]
-    with pytest.raises(InvalidInputError, match="JavaScript and TypeScript need"):
-        projects.create("X", sources=[(str(p), "") for p in js])
-    assert list(settings.projects_dir.iterdir()) == []
+    assert not settings.projects_dir.exists() or list(settings.projects_dir.iterdir()) == []
 
 
 @pytest.mark.parametrize(

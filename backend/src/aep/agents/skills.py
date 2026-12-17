@@ -18,6 +18,7 @@ class Activity(StrEnum):
     DESIGN = "design"
     PLAN = "plan"
     IMPLEMENT = "implement"
+    SETUP = "setup"  # tools, packages and commands
     BUILD = "build"  # everything at once, by the main engineer
     ACCEPTANCE = "acceptance"
     DIAGNOSE = "diagnose"
@@ -30,7 +31,7 @@ class Activity(StrEnum):
 
 # Everything after these steps builds on them, so they get the higher reasoning level of a model. Writing code and tests
 # does not: it takes many calls, and running the result shows mistakes anyway.
-CAREFUL = frozenset(Activity) - {Activity.IMPLEMENT, Activity.BUILD, Activity.ACCEPTANCE}
+CAREFUL = frozenset(Activity) - {Activity.SETUP, Activity.IMPLEMENT, Activity.BUILD, Activity.ACCEPTANCE}
 
 
 @dataclass(frozen=True)

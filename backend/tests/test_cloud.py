@@ -3,8 +3,6 @@
 import json
 import logging
 import subprocess
-import sys
-from pathlib import Path
 
 import httpx
 import httpx2
@@ -17,6 +15,7 @@ from aep.api.app import create_app
 from aep.application.container import Container
 from aep.database.models import RoleModel
 from aep.domain.errors import InvalidInputError, OperationCancelled, ProviderError, ProviderUnavailableError
+from aep.execution.access import base_python
 from aep.model_runtime.claude import ClaudeProvider
 from aep.model_runtime.cloud import PRESETS, OpenAICompatibleProvider, check_address
 from aep.model_runtime.keystore import Connection, KeyStore
@@ -397,10 +396,8 @@ def test_project_code_cannot_read_the_keys(broker, projects, tmp_path, drive):
         "    try: open(p, 'rb').read(); print('read')\n"
         "    except PermissionError: print('blocked')\n"
     )
-    result = broker.run(
-        root, ["python", "look.py"], {"python": Path(sys.executable)}, Scope(project_id=project.id), "test"
-    )
-    assert result.output().split() == ["blocked", "read"], "the second shows that the test itself works"
+    result = broker.run(root, ["python", "look.py"], {"python": base_python()}, Scope(project_id=project.id), "test")
+    assert result.output().split() == ["blocked", "blocked"]
 
 
 # Choosing models, through the API

@@ -10,6 +10,7 @@ from pathlib import Path
 from aep.domain.errors import InvalidInputError
 from aep.execution.policy import Program
 from aep.security.static_scan import StaticFinding
+from aep.testing.any_toolchain import AnyToolchain, Manifest, is_code, read_manifest
 from aep.testing.node_toolchain import NodeToolchain
 from aep.testing.profile import Installer, Job, Profile, Toolchain
 from aep.testing.python_toolchain import PythonToolchain, normalise
@@ -20,10 +21,15 @@ TOOLCHAINS: dict[str, Toolchain] = {
     "python": PythonToolchain(),
     "typescript": NodeToolchain("typescript"),
     "javascript": NodeToolchain("javascript"),
+    "any": AnyToolchain(),  # last, because it takes what no other language wants
 }
 _IGNORED = ".venv/\n.aep/\n__pycache__/\n*.pyc\n.pytest_cache/\nnode_modules/\ndist/\n.vite/\n.env\n*.db\n"
-# Asked for often, and not possible yet.
-_UNSUPPORTED = re.compile(r"(?<![\w.])(golang|rust|kotlin|swift|ruby|php|java|\.net|c\+\+|c#)(?!\w)", re.IGNORECASE)
+# Names that are no ordinary words. Any other language is recognised by asking a model.
+_OTHERS = re.compile(
+    r"(?<![\w.])(golang|rust|kotlin|swift|ruby|php|java|\.net|c\+\+|c#|f#|elixir|erlang|haskell|scala|clojure|perl|lua|"
+    r"fortran|cobol|ocaml|julia|delphi|powershell|(?-i:Go|Dart|Zig|Nim|R|C|Flutter|Bash))(?![\w+#])",
+    re.IGNORECASE,
+)
 
 
 class Stack:
@@ -44,7 +50,22 @@ class Stack:
         return " and ".join(t.profile.title for t in self.languages)
 
     def of(self, path: str) -> Toolchain | None:
-        return next((t for t in self.languages if path.endswith(tuple(t.profile.extensions))), None)
+        known = (t for t in self.languages if path.endswith(tuple(t.profile.extensions)))
+        return next(known, TOOLCHAINS["any"] if self.any and is_code(path) else None)
+
+    @property
+    def any(self) -> bool:
+        """Whether agents choose tools and commands themselves, at least for a part of the project."""
+        return TOOLCHAINS["any"] in self.languages
+
+    def manifest(self, workspace: Path) -> Manifest | str | None:
+        """The commands that an agent wrote down, or what is wrong with them. None if they are not needed."""
+        return read_manifest(workspace) if self.any else None
+
+    def title_in(self, workspace: Path) -> str:
+        manifest = self.manifest(workspace)
+        named = manifest.language if isinstance(manifest, Manifest) else TOOLCHAINS["any"].profile.title
+        return " and ".join(named if t is TOOLCHAINS["any"] else t.profile.title for t in self.languages)
 
     def is_source(self, path: str) -> bool:
         return self.of(path) is not None
@@ -173,15 +194,17 @@ def _unapproved(language: Toolchain, packages: Sequence[str]) -> list[str]:
 
 def detect_stack(workspace: Path) -> Stack | None:
     """The languages of existing code."""
-    found = [n for n, t in TOOLCHAINS.items() if t.detect(workspace)]
+    found = [n for n, t in TOOLCHAINS.items() if n != "any" and t.detect(workspace)]
     manifests = ["package.json", *(f"{p}/package.json" for p in TOOLCHAINS["javascript"].parts(workspace))]
     if "python" in found and not any((workspace / f).is_file() for f in manifests):
         found = ["python"]  # any JavaScript only belongs to its web pages
+    if TOOLCHAINS["any"].detect(workspace):
+        found.append("any")
     return Stack("+".join(found)) if found else None
 
 
-def languages_for(request: str) -> tuple[str, str | None]:
-    """The languages for a new project that a request asks for, and one that it asks for but Sonio cannot build."""
+def languages_for(request: str) -> tuple[str, bool]:
+    """The languages for a new project that a request asks for, and whether that is certain."""
 
     def mentions(words: Sequence[str]) -> bool:
         flags = [0 if w[0].isupper() else re.IGNORECASE for w in words]
@@ -191,8 +214,8 @@ def languages_for(request: str) -> tuple[str, str | None]:
     found = [p.name for p in profiles if mentions(p.keywords)]
     if "typescript" in found and "javascript" in found:
         found.remove("javascript")
+    other = bool(_OTHERS.search(request))
     if found:
-        return "+".join(found), None
-    other = _UNSUPPORTED.search(request)
+        return "+".join(found), not other
     suggested = [p.name for p in profiles if mentions(p.suggests)]
-    return (suggested or ["python"])[0], other[0] if other else None
+    return "any" if other else (suggested or ["python"])[0], False

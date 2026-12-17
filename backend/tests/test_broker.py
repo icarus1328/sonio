@@ -1,8 +1,8 @@
 """Security tests of the execution broker. These start real processes under real Windows isolation."""
 
+import itertools
 import os
 import subprocess
-import sys
 import threading
 import time
 from pathlib import Path
@@ -12,13 +12,16 @@ import pytest
 
 from aep.database.models import CommandRun
 from aep.domain.errors import OperationCancelled, PolicyViolationError
+from aep.execution.access import base_python, current_user_sid
 from aep.execution.broker import ExecutionBroker
 from aep.execution.paths import resolve_in_workspace
 from aep.execution.policy import CommandPolicy
 from aep.execution.run_folder import RunFolder
+from aep.git_integration.github import GitHubConnection
 from aep.observability.events import Scope
+from aep.project_management.projects import ProjectService
 
-PYTHON = {"python": Path(sys.executable)}
+PYTHON = {"python": base_python()}
 
 
 @pytest.fixture
@@ -37,7 +40,7 @@ def test_runs_code_and_captures_output(broker, ws):
     result = run(broker, ws, "print('hello'); open('made.txt','w').write('x')")
     assert result.ok and result.output().strip() == "hello"
     assert not (ws[0] / "made.txt").exists()  # it was made in a temporary copy
-    assert result.isolation == "low-integrity"
+    assert result.isolation == "container"
 
 
 def test_only_requested_files_come_back(broker, ws, settings):
@@ -157,11 +160,15 @@ print('made')
     assert list(settings.runs_dir.iterdir()) == []
 
 
-def test_recovery_removes_old_copies_and_protects_old_projects(broker, ws, settings):
-    root = ws[0]
+def test_recovery_removes_old_copies_and_protects_old_projects(settings, db, events):
+    broker = ExecutionBroker(settings.model_copy(update={"allow_low_integrity": True}), db, events)
+    project = ProjectService(settings, db, events, broker, GitHubConnection(settings.secrets_dir)).create("Old")
+    root = settings.projects_dir / project.slug
+    ws = root, Scope(project_id=project.id)
     (settings.runs_dir / "old/files").mkdir(parents=True)
     # Earlier versions let confined code write to projects.
-    subprocess.run(["icacls", str(root), "/setintegritylevel", "(OI)(CI)L", "/T"], check=True, capture_output=True)
+    for change in (["/grant", f"*{current_user_sid()}:(OI)(CI)F"], ["/setintegritylevel", "(OI)(CI)L", "/T"]):
+        subprocess.run(["icacls", str(root), *change], check=True, capture_output=True)
     target = str(root / "README.md")
     code = f"try:\n  open({target!r},'a'); print('writable')\nexcept PermissionError: print('blocked')\n"
     assert run(broker, ws, code).output().strip() == "writable"
@@ -170,14 +177,14 @@ def test_recovery_removes_old_copies_and_protects_old_projects(broker, ws, setti
     assert run(broker, ws, code).output().strip() == "blocked"
 
 
-def test_only_one_command_runs_at_a_time(broker, ws):
-    """Otherwise the code of one project could change the copy and the test report of another."""
-    code = "import os, time\nprint(len(os.listdir('../..')))\ntime.sleep(1)\nprint(len(os.listdir('../..')))"
-    (ws[0] / "script.py").write_text(code, "utf-8")
-    seen = []
+def test_only_one_command_of_a_project_runs_at_a_time(broker, ws):
+    """Otherwise one could change the copy and the test report of the other."""
+    (ws[0] / "script.py").write_text("import time; time.sleep(1)", "utf-8")
+    spans = []
 
     def once():
-        seen.append(broker.run(ws[0], ["python", "script.py"], PYTHON, ws[1], "test").output().split())
+        ran = broker.run(ws[0], ["python", "script.py"], PYTHON, ws[1], "test")
+        spans.append((time.monotonic() - ran.duration_ms / 1000, time.monotonic()))
 
     threads = [threading.Thread(target=once) for _ in range(3)]
     for t in threads:
@@ -187,7 +194,8 @@ def test_only_one_command_runs_at_a_time(broker, ws):
         broker.run(ws[0], ["python", "script.py"], PYTHON, ws[1], "test", cancelled=lambda: time.monotonic() > stop)
     for t in threads:
         t.join()
-    assert seen == [["1", "1"]] * 3
+    spans.sort()
+    assert len(spans) == 3 and all(a[1] - 0.3 < b[0] for a, b in itertools.pairwise(spans))
 
 
 def test_two_runs_do_not_share_files(broker, ws):

@@ -2,6 +2,8 @@
 
 **Changed by [008](008-disposable-run-folders.md):** the writable folder is now a temporary copy, not the workspace.
 
+**Replaced by [010](010-container-per-project.md),** except for the Job Object. The low integrity token is only used if the developer allows it.
+
 **Context.** Model-written code must run, without Docker. Windows Sandbox is not present on the target machine and Hyper-V cannot be assumed.
 
 **Decision.** All project code runs through the execution broker:

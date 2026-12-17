@@ -1,6 +1,5 @@
 """The Requirement Generator with a scripted model. Only inference and, in most tests, docling are replaced."""
 
-import sys
 import threading
 import time
 from pathlib import Path
@@ -14,6 +13,7 @@ from aep.api.app import create_app
 from aep.application.container import Container
 from aep.documents.reader import DocumentReader, DocumentText, media_type
 from aep.domain.errors import InvalidInputError, ResourceError
+from aep.execution.access import base_python
 from aep.model_runtime.types import ModelInfo
 from aep.requirements.document import RequirementDocument
 
@@ -332,7 +332,7 @@ pathlib.Path('out.txt').write_text('result')
 """
     (tmp_path / "tool.py").write_text(code)
     result = broker.run_tool(
-        Path(sys.executable), [str(tmp_path / "tool.py")], files={"in.txt": original}, collect=["out.txt"],
+        base_python(), ["tool.py"], files={"in.txt": original, "tool.py": tmp_path / "tool.py"}, collect=["out.txt"],
         timeout_s=30, memory_mb=500, environment={},
     )  # fmt: skip
     assert result.output().strip() == "blocked" and result.files == {"out.txt": b"result"}

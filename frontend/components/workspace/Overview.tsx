@@ -9,6 +9,8 @@ import { Empty, ErrorNote, Section, Status } from "../ui";
 
 export function Phases({ workflow }: { workflow: WorkflowDetail }) {
   const at = phaseIndex(workflow);
+  const busy = workflow.agent_runs?.filter((r) => r.status === "RUNNING") ?? [];
+  const text = busy.length > 1 ? `${busy.length} agents at work: ${busy.map((r) => r.purpose).join(", ")}` : STAGE_TEXT[workflow.stage] ?? words(workflow.stage);
   return (
     <div className="stack">
       <ol className="phases" aria-label="Phases">
@@ -23,7 +25,7 @@ export function Phases({ workflow }: { workflow: WorkflowDetail }) {
           </li>
         ))}
       </ol>
-      {workflow.status !== "COMPLETED" && <p className="muted small">{STAGE_TEXT[workflow.stage] ?? words(workflow.stage)}</p>}
+      {workflow.status !== "COMPLETED" && <p className="muted small">{text}</p>}
     </div>
   );
 }

@@ -32,14 +32,20 @@ class RequirementsSpec(_Proposal):
     open_questions: list[str] = Field(max_length=5)
 
     def check(self) -> None:
+        seen: set[str] = set()
+        for part in self.functional:  # asking again for this would cost minutes
+            found: dict[str, str] = {}
+            for criterion in part.acceptance_criteria:
+                found.setdefault(criterion.strip().lower(), criterion)
+            part.acceptance_criteria = [c for k, c in found.items() if k not in seen]
+            seen |= set(found)
+        self.functional = [f for f in self.functional if f.acceptance_criteria]
         criteria = [c.strip().lower() for f in self.functional for c in f.acceptance_criteria]
         if len(criteria) > _MAX_CRITERIA:
             raise ValueError(
                 f"{len(criteria)} acceptance criteria are too many. Combine them to at most {_MAX_CRITERIA}, without "
                 "leaving out any part of the request."
             )
-        if len(set(criteria)) != len(criteria):
-            raise ValueError("Some acceptance criteria are duplicates.")
         if any(len(c) < 15 for c in criteria):
             raise ValueError("Every acceptance criterion must be a full sentence with a concrete expected result.")
 
@@ -88,6 +94,15 @@ def split_request(text: str) -> list[str]:
             else:
                 parts.append(piece)
     return parts
+
+
+class LanguageChoice(_Proposal):
+    language: str = Field(
+        min_length=1,
+        max_length=60,
+        description="The programming languages to write this in, joined by +, for example python or go or "
+        "python+javascript. Without HTML, CSS, SQL and data formats",
+    )
 
 
 class ModuleDesign(_Proposal):
@@ -195,11 +210,18 @@ def _task(number: int, title: str, owned: list[str], description: str) -> TaskPr
     return proposal
 
 
-def plan_for(modules: list[dict[str, Any]]) -> EngineeringPlan:
-    """A plan without asking a model: one task for each module."""
+def plan_for(modules: list[dict[str, Any]], *, parallel: bool = False) -> EngineeringPlan:
+    """A plan without asking a model: one task for each module.
+
+    With `parallel`, a task waits only for the modules that its own one imports, and otherwise for all before it.
+    """
     files, packages = _ordered(modules)
     purposes = {m["path"]: f"{m['path']}: {m['purpose']}" for m in modules}
     tasks = [_task(n, f"Implement {f}", [f], purposes[f]) for n, f in enumerate(files, 1)]
+    if parallel:
+        uses = {m["path"]: m.get("uses", []) for m in modules}
+        for n, (task, file) in enumerate(zip(tasks, files, strict=True)):
+            task.depends_on = [f"T{files.index(u) + 1}" for u in files[:n] if u in uses[file]]
     if packages:  # package files come last and need no task of their own
         tasks[-1].files = [*tasks[-1].files, *packages]
         tasks[-1].description += f"\n\nAlso write {', '.join(packages)}."

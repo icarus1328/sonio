@@ -43,6 +43,7 @@ class DecisionIn(BaseModel):
 
 @router.post("/projects/{project_id}/workflows", status_code=201)
 def create_workflow(project_id: str, body: WorkflowIn, c: ContainerDep) -> dict[str, Any]:
+    c.live.close(project_id)  # the work may install packages that a running program uses
     return as_dict(c.workflows.create(project_id, body.request))
 
 
@@ -90,7 +91,12 @@ def get_workflow(workflow_id: str, c: ContainerDep) -> dict[str, Any]:
 def control(
     workflow_id: str, action: Literal["pause", "resume", "cancel", "accept"], c: ContainerDep
 ) -> dict[str, Any]:
+    if action in ("resume", "accept"):
+        c.live.close(_workflow(c, workflow_id).project_id)
     getattr(c.workflows, action)(workflow_id)
+    if action == "accept":  # its downloads only take space now, and are made again when needed
+        project = c.projects.get(_workflow(c, workflow_id).project_id)
+        c.broker.sandbox_of(c.projects.workspace(project)).remove()
     return as_dict(_workflow(c, workflow_id))
 
 

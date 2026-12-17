@@ -99,7 +99,8 @@ class ModelGateway:
             seed=seed,
             supports_thinking=model.supports_thinking,
         )
-        with self.scheduler.slot(model.model_ref, label, priority, cancelled):
+        local = model.provider not in self.registry.cloud
+        with self.scheduler.slot(model.model_ref, label, priority, cancelled, local):
             result = self._attempt(model, provider, request, cancelled)
         extra = {"model": model.model_ref, "label": label, "total_ms": result.total_ms}
         log.info("inference finished", extra={**extra, "completion_tokens": result.completion_tokens})

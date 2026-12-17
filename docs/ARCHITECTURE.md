@@ -53,11 +53,13 @@ Twelve roles are defined in `agents/roles.py` and stored, with versions, in the 
 
 **One or several.** A design with at most 8 modules (`AEP_MAIN_AGENT_MODULES`) becomes a single task for the main engineer, who writes code and acceptance tests, runs them, and gets failures back directly, without a separate diagnosis or model review. Its tests are inspected like those of the QA agent, the security scan still runs, and the user tester still tries the program from the request alone. The report says that one agent wrote both. Larger work, or a project with the setting `team`, is split among the other roles.
 
+**At the same time.** With the setting `parallel` above 1, every module becomes a task, and a task waits only for the modules that its own imports (`orchestration/team.py`). Each agent works in its own Git worktree under `worktrees/`, with its own container, so nobody sees half-finished files or changes what another agent is testing. Installed packages are shared through links. Finished work goes into the project one task at a time: it first takes over what others finished, and is tested again together with that. If two agents changed the same lines, the version of the agent whose task owns the file stays, and the activity log says so. The state of every task is in the database and its files are in the worktree, so pause, approval and a restart work as before. Languages without built-in support still have one engineer at a time, because their downloaded tools are in one shared folder. See [ADR 011](adr/011-parallel-agents.md).
+
 If the model has skills turned on, code adds one short working method to the instructions, chosen by the activity (`agents/skills.py`). The methods are adapted from the Superpowers plugin; [its sources and the reasons for leaving parts out](../shared/skills/superpowers/README.md) are in the repository. A method never changes tools or permissions, and the model cannot choose one. Each run records which method it used.
 
 ## Languages
 
-Each language has a [profile](../shared/languages/README.md): how to recognise it, which programs may run, the commands that build and test, and what agents are told. An *engine* (`testing/python_toolchain.py`, `testing/node_toolchain.py`) installs packages and reads test reports. A project uses a `Stack` of one or more languages, for example Python and TypeScript in two folders.
+Agents can use any language. Python, JavaScript and TypeScript have built-in support, with a [profile](../shared/languages/README.md): how to recognise it, its programs, the commands that build and test, and what agents are told. An *engine* (`testing/python_toolchain.py`, `testing/node_toolchain.py`) installs packages and reads test reports. A project uses a `Stack` of one or more languages, for example Python and TypeScript in two folders.
 
 | | Python | JavaScript and TypeScript |
 |---|---|---|
@@ -65,11 +67,35 @@ Each language has a [profile](../shared/languages/README.md): how to recognise i
 | Tests | pytest | vitest, jest, `node --test`, or the project's own `npm test`, of which only success or failure is known |
 | Packages | Wheels only | npm without install scripts, confined, away from the project |
 
-Agents have a general tool, `run_command`. It splits a line into arguments without a shell, accepts only programs of the project's languages, and runs them in a temporary copy. What a command prints helps the agent but proves nothing. `npm install <name>` and `pip install <name>` are handed to the platform, which installs approved packages and asks you about others.
+For all others, the platform knows nothing about the language (`testing/any_toolchain.py`):
+
+1. If the request does not clearly name a built-in language, the model chooses one (`LanguageChoice`).
+2. The setup engineer installs tools and packages, creates the project files, and writes `sonio.json` with the commands that set up, build, test and start the project. It is finished when the platform has run them and seen a small test by name. If that fails, a second attempt starts from scratch.
+3. One main engineer does all the work.
+4. The final verification runs these commands in a new copy. A test belongs to criterion 3 if its name contains `AC3_` and the first characters of the request's id. The platform looks for these names in the output of the test command. If the command succeeds, the tests it names have passed; if it fails, only those count whose line says so. A criterion whose test is never named stays unverified.
+
+This is weaker than a test report: the platform cannot recognise a test that checks nothing.
+
+Agents have a general tool, `run_command`, which runs any command line under the isolation described below. What a command prints helps the agent but proves nothing. In Python and JavaScript projects, `npm install <name>` and `pip install <name>` are handed to the platform, which installs the packages, and asks you first if `AEP_ASK_FOR_PACKAGES` is on.
 
 ## Running project code
 
 Project code never runs in the project folder. For every command, the broker copies the project without Git repository, environment and links to `runs\`, runs the command there, takes back the test report, and deletes the copy. The project folder is not writable for that code. Copying costs time: about 20 seconds for a project with 20,000 files.
+
+Projects in other languages have a lasting copy in `sandboxes\` (`execution/sandbox.py`), because package managers and compilers need what they downloaded and built. Before each command it is made equal to the project, except for files that Git ignores. New and changed files of an agent's command are then taken over into the project, as plain files. The final verification uses a new copy and only the downloads from there. The sandbox is deleted with the project and after a merge.
+
+The play button uses the same isolation (`project_management/live.py`), with these differences: the copy stays until the window is closed, the program gets input, and it may use the internet. Several programs can run together in one copy. Servers and pages in different folders are started together and reach each other by the ports in their code. `testing/launch.py` finds what can be started. While programs run, other commands of the same project wait. Other projects go on.
+
+Everything runs in a Windows container (AppContainer) that belongs to the project ([decision 010](adr/010-container-per-project.md)):
+
+| File in `execution/` | Task |
+|---|---|
+| `appcontainer.py` | Makes containers and starts processes in them |
+| `isolation.py` | Chooses the mode, opens folders for one project, limits time, memory and processes |
+| `access.py` | Permissions of files, and copies of programs that a container cannot use where they are |
+| `in_container/` | Files of Sonio that run in a container: what Node.js and Python load first, so that ordinary programs work there, and the check of JavaScript |
+| `drive.py` | The drive letter that Java needs |
+| `relay.py`, `tunnel.py` | Connect the browser with a server in a container, which nothing outside can reach directly |
 
 ## Blueprint, the requirement generator
 
@@ -100,6 +126,7 @@ Cloud providers (`cloud.py`, `claude.py`) implement the same protocol, so agents
 | `frontend/app`, `components`, `lib` | Pages, views, and the API client |
 | `scripts` | Setup, start, database, tests |
 | `shared` | Approved package list, example requests, sources of the working methods |
+| `sandboxes` | Downloads and compiled files of projects in other languages. Not committed, can be deleted while Sonio is not running |
 | `projects` | Generated and imported projects, each its own Git repository. Not committed |
 
 ## Extending
@@ -107,4 +134,4 @@ Cloud providers (`cloud.py`, `claude.py`) implement the same protocol, so agents
 - **A model runtime:** implement `ModelProvider` and add it in `application/container.py`.
 - **A role:** add a `RoleTemplate` in `agents/roles.py`, and name it in the plan schema if the planner may use it.
 - **A working method:** add a `Guide` for an `Activity` in `agents/skills.py`.
-- **A language:** add a profile in `shared/languages`. If no engine fits its tools, implement `Toolchain` (`testing/profile.py`) and add it in `testing/toolchains.py`.
+- **Built-in support for a language:** add a profile in `shared/languages`. If no engine fits its tools, implement `Toolchain` (`testing/profile.py`) and add it in `testing/toolchains.py`.

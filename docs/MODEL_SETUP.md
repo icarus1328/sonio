@@ -50,7 +50,9 @@ You can also give one role its own model on the **Agents** page. Changing models
 | Reasoning effort | Only for models that support it. The levels come from the model |
 | Superpowers working methods | Adds a short working method to the instructions of each agent. See below |
 
-`AEP_MAX_INFERENCE_CONCURRENCY` in `.env` sets how many model calls run at once. Keep 1 unless your GPU has memory to spare.
+`AEP_MAX_PARALLEL_AGENTS` in `.env` (4) sets how many agents can work at the same time in a project, and how many model calls run at once. Calls run together only if they use the same model, because loading another local model could push the first one out of memory.
+
+For real overlap, Ollama has to answer several calls at once as well. That is its own setting, `OLLAMA_NUM_PARALLEL`. If it is 1, the calls wait in Ollama. Every call needs memory for its own conversation, so with a large model, a smaller context length can be necessary.
 
 ## Superpowers working methods
 
@@ -96,7 +98,7 @@ What to know before you use one:
 - **The provider may charge you.** A build makes dozens of calls, and each sends the conversation so far again. The platform does not show or limit the cost, so set a spending limit at the provider. A benchmark costs money too, and asks first.
 - The context length is set to at most 131,072 tokens and the longest answer to at most 32,768. You can change both under **Settings**. The temperature is left to the provider.
 - Most providers only tell the names of their models. Whether a model reasons or sees images is then judged by its name. If a model refuses an option, the request is repeated without it.
-- Cloud and local models share one queue. `AEP_MAX_INFERENCE_CONCURRENCY` sets how many calls run at once.
+- Cloud and local models share one queue. `AEP_MAX_PARALLEL_AGENTS` sets how many calls run at once.
 
 **Remove** in the pop-up deletes the key and the models. Agents that used them return to the default, and the default to a local model.
 

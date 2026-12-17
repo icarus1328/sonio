@@ -35,6 +35,7 @@ class Job:
     title: str = ""  # how to call it in messages
     no_tests: int | None = None  # the exit code for "there are no tests"
     programs: Mapping[str, Program] = field(default_factory=dict)  # needed besides those of the language
+    lines: Sequence[str] = ()  # instead of `argv`: commands that an agent chose, in the project's sandbox
 
     @property
     def name(self) -> str:

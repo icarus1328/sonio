@@ -10,6 +10,7 @@ from aep.database.models import AcceptanceCriterion, Project, Requirement, Workf
 from aep.execution.paths import PROTECTED, is_secret
 from aep.git_integration.repository import GitRepository
 from aep.observability.events import Scope
+from aep.testing.any_toolchain import is_code
 from aep.testing.profile import Toolchain
 from aep.testing.toolchains import Stack
 
@@ -25,6 +26,8 @@ class RunContext:
     workspace: Path
     toolchain: Stack
     cancelled: Callable[[], bool]
+    # The folder of the project, if this is the working copy of one of several agents. Packages are installed there.
+    home: Path | None = None
 
     @property
     def repo(self) -> GitRepository:
@@ -67,19 +70,9 @@ class RunContext:
         return {c: f for c, f in found.items() if f.endswith(".py") or f in self.designed}
 
     @property
-    def read_only(self) -> list[str]:
-        """Folders of repositories that nothing here can test, so nobody may change them."""
-        return [s["folder"] for s in self.project.sources if s["folder"] and not languages_of(s)]
-
-    def writable(self, paths: Iterable[str]) -> list[str]:
-        # Upper and lower case name the same folder on Windows.
-        closed = tuple(f"{folder.lower()}/" for folder in self.read_only)
-        return [p for p in paths if not p.lower().startswith(closed)] if closed else list(paths)
-
-    def check_writable(self, paths: Iterable[str]) -> None:
-        paths = list(paths)
-        if refused := sorted(set(paths) - set(self.writable(paths))):
-            raise ValueError(f"{', '.join(refused)}: files in {', '.join(self.read_only)} must not be changed.")
+    def free(self) -> bool:
+        """Whether the agents choose language, tools and commands themselves."""
+        return self.toolchain.any
 
     def scope(self, task_id: str | None = None) -> Scope:
         return Scope(project_id=self.project.id, workflow_id=self.workflow.id, task_id=task_id)
@@ -89,21 +82,25 @@ class RunContext:
 
 
 def languages_of(source: dict[str, Any]) -> list[str]:
-    """Projects of earlier versions only know whether a repository contains Python."""
+    """Projects of earlier versions can miss this, or only know whether a repository contains Python."""
     found: list[str] = source.get("languages", ["python"] if source.get("python") else [])
     return found
 
 
 def is_test(path: str) -> bool:
     *folders, name = path.split("/")
-    return "tests" in folders or "__tests__" in folders or bool(re.search(r"\.(test|spec)\.[cm]?[jt]sx?$", name))
+    if {"tests", "__tests__"} & set(folders) or "src/test/" in path:
+        return True
+    return bool(
+        re.search(r"\.(test|spec)\.[cm]?[jt]sx?$|_test\.\w+$|_spec\.rb$|Tests?\.(java|kt|cs|fs|scala|swift|php)$", name)
+    )
 
 
 def visible(path: str) -> bool:
     parts = Path(path).parts
     if set(parts) & PROTECTED or is_secret(parts[-1]) or parts[-1] in _LOCK_FILES:
         return False
-    return Path(path).suffix in _TEXT
+    return Path(path).suffix in _TEXT or is_code(path)
 
 
 def render_files(workspace: Path, paths: Iterable[str], budget: int) -> str:
@@ -150,6 +147,6 @@ def render_specification(requirements: list[Requirement], criteria: list[Accepta
 def files_in_output(output: str, known: Iterable[str]) -> list[str]:
     """Project files mentioned in command output, most recently mentioned first."""
     by_path = set(known)
-    found = re.findall(r"[\w./\\-]+\.(?:py|[cm]?[jt]sx?|html|css|json)\b", output)
+    found = re.findall(r"[\w./\\-]+\.\w+", output)
     normalised = [f.replace("\\", "/").lstrip("./") for f in reversed(found)]
     return list(dict.fromkeys(f for f in normalised if f in by_path))

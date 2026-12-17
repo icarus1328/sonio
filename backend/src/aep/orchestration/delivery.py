@@ -25,9 +25,8 @@ from aep.domain.errors import DegenerateOutputError, ModelOutputError
 from aep.domain.states import TaskState, Verdict
 from aep.orchestration.context import RunContext, is_shown, render_files
 from aep.orchestration.engineering import EngineeringNodes
-from aep.orchestration.planning import known_failures
 from aep.orchestration.report import render_report
-from aep.orchestration.services import Services, State
+from aep.orchestration.services import Services, State, known_failures
 from aep.orchestration.trial import open_defects, summary
 from aep.orchestration.verification import Check, criterion_verdict, overall_verdict
 
@@ -225,7 +224,7 @@ class DeliveryNodes:
         if ctx.repo.status():  # anything uncommitted is not part of what is being delivered
             ctx.repo.stash("AEP: uncommitted files at final verification")
         commit = ctx.repo.head()
-        build = self._s.verifier.build(ctx)
+        build = self._s.verifier.build(ctx, fresh=True)
         outcome = self._s.verifier.tests(ctx, "final", None, known_failures(self._s, ctx.workflow.id), commit)
         numbers = {c.number for c in self._s.requirements(ctx)[1]}
         programs = list(ctx.programs())
@@ -318,6 +317,6 @@ class DeliveryNodes:
                 ],
                 "files": ctx.repo.changed_files(ctx.workflow.base_commit or "HEAD"),
                 "isolation": isolation,
-                "language": ctx.toolchain.title,
+                "language": ctx.toolchain.title_in(ctx.workspace),
                 "main_engineer": any(t.role == MAIN_ENGINEER for t in rows(Task, Task.number)),
             }

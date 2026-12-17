@@ -1,16 +1,16 @@
 # Sonio
 
-Sonio is a coding agent platform that turns a software request into tested Python, JavaScript or TypeScript code on your own Windows PC. AI agents plan, write, run and repair the work, using local open models through Ollama or, if you choose, cloud models with your own API key.
+Sonio is a coding agent platform that turns a software request into tested code, in the language you want, on your own Windows PC. AI agents plan, write, run and repair the work, using local open models through Ollama or, if you choose, cloud models with your own API key.
 
 **What it does**
 
 - Turns a rough idea, with PDFs or images if you have them, into a clear requirement.
-- Designs a solution, writes the code, runs the tests and repairs failures.
+- Chooses the language and tools, installs packages, writes the code, runs the tests and repairs failures.
 - Reports what it could prove. You review the changes and decide whether to keep them.
 - Works on new projects and on copies of your existing Git repositories.
 - Shows which open models run on your PC, and downloads or deletes them for you.
 
-This is an early version (0.1). It writes and tests Python, JavaScript and TypeScript, and results depend on the model. See [what works and what does not](docs/IMPLEMENTATION_STATUS.md).
+This is an early version (0.1). Results depend on the model: a larger one copes with more languages. See [what works and what does not](docs/IMPLEMENTATION_STATUS.md).
 
 ## What you need
 
@@ -57,14 +57,15 @@ Open http://127.0.0.1:3400 in your browser. Keep the PowerShell window open; **C
 1. **Get a model.** In **Neural Core**, choose **Get more models**, pick one marked *Runs well* and download it. `gpt-oss:20b` is a good start on a 16 GB GPU. Or choose **Add cloud models** and enter your API key.
 2. **Describe what you want.** In **Command Centre**, write what to build and start the work. If you only have a rough idea, start in **Blueprint** and choose **Hand to Taskforce** when the requirement is ready. There are [example requests](shared/templates/README.md).
 3. **Follow the work** on the project page. You can pause, resume or cancel.
-4. **Review and merge.** *Verified* means every acceptance criterion has a passing test. Look at **Changes**, then choose **Merge**. The finished code is an ordinary Git repository in `projects\`.
+4. **Try it.** The play button before **Merge into main** starts the program. Command line programs take arguments and input in the window that opens; web applications get a link to open them in the browser, and a server and its pages start together. It works on a copy, so the project does not change, and what the program saved is deleted when you close the window.
+5. **Review and merge.** *Verified* means every acceptance criterion has a passing test. Look at **Changes**, then choose **Merge**. The finished code is an ordinary Git repository in `projects\`.
 
 ## Existing code
 
 To work on code that exists, choose **Existing repositories** and give a GitHub link or the folder of a local repository. Use **Add another repository** if the project is spread over several, such as backend, frontend and database. Each one becomes a folder of the project, with its history. To start from a branch, use its link: `https://github.com/owner/repository/tree/branch`.
 
 - The originals are never changed and nothing is pushed to GitHub.
-- Agents write and test Python, JavaScript and TypeScript. Repositories in other languages can be added for them to read, but at least one must be in a language they know. Among several repositories, JavaScript and TypeScript need a `package.json`.
+- Any language works. If Sonio has no built-in support for it, an agent first finds out how the code is built and tested, and writes the commands to `sonio.json`.
 - For private repositories, choose **Connect GitHub** in **Protocols** and sign in on GitHub's page. You can then pick from your repositories by typing.
 - To bring finished work back, run `git subtree split --prefix=<folder> -b <branch>` in the project. The new branch continues the history of the original repository, and you can push it there yourself.
 
@@ -72,9 +73,11 @@ The code is an ordinary Git repository in `projects\`. To work in it with your o
 
 ## Who does the work
 
-For small work, one main engineer writes, runs and fixes everything. For larger work, or if you choose **Use the whole team**, separate agents write the code, the tests and the review. Either way, Sonio runs the build and the tests itself, and only their results count.
+For small work, one main engineer writes, runs and fixes everything. For larger work, or if you choose **Use the whole team**, separate agents write the code, the tests and the review. Several agents can work **at the same time** on parts that do not need each other; you choose how many when you start. Either way, Sonio runs the build and the tests itself, and only their results count.
 
-For a new project, the request decides the language, or you choose it. An agent that needs a package outside the approved lists has to ask you first.
+For a new project, the request decides the language, or you choose it. Python, JavaScript and TypeScript are built in. For every other language a setup agent installs what is needed and writes `sonio.json`, the commands that set up, build, test and start the project. You can change them. It uses the tools on your computer, and can download a portable version of a missing one for the project only. Installing a large tool yourself is more reliable.
+
+Agents install packages without asking. To be asked about packages outside the approved lists, set `AEP_ASK_FOR_PACKAGES=true` in `.env`. This covers Python and npm packages, not those of other languages.
 
 ## Deleting projects
 
@@ -90,7 +93,7 @@ Then run `scripts\setup.ps1` again. Your projects and settings stay.
 
 ## Safety
 
-Code written by a model runs in a temporary copy of the project, with a restricted Windows account token that cannot write anywhere else, and with limits on memory, processes and time. It **can** still read files that your account can read, and use the network. Read [security](docs/SECURITY.md) before using Sonio for sensitive work.
+Code written by a model runs in a temporary copy of the project, in a Windows container that belongs to this project, with limits on memory, processes and time. It cannot open your files, the sign-ins stored in Windows or other projects. Some commands, such as those that install packages, **can** use the internet. Read [security](docs/SECURITY.md) before using Sonio for sensitive work.
 
 With local models, your requests and code stay on your PC. With a cloud model, they are sent to the provider you connect, which may charge you.
 

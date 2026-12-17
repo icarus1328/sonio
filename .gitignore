@@ -6,6 +6,8 @@
 /database/*.log
 /logs/
 /runs/
+/sandboxes/
+/worktrees/
 /uploads/
 /secrets/
 /tools/

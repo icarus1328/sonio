@@ -11,6 +11,7 @@ from sqlalchemy import text
 
 from aep.config import Settings, get_settings
 from aep.database.session import Database
+from aep.execution import appcontainer
 from aep.execution.broker import ExecutionBroker
 from aep.git_integration.github import GitHubConnection
 from aep.observability.events import EventLog
@@ -57,6 +58,8 @@ def settings(tmp_path: Path, test_database_url: str) -> Settings:
         projects_dir=tmp_path / "projects",
         logs_dir=tmp_path / "logs",
         runs_dir=tmp_path / "runs",
+        sandboxes_dir=tmp_path / "sandboxes",
+        worktrees_dir=tmp_path / "worktrees",
         secrets_dir=tmp_path / "secrets",
         command_timeout_s=60,
     )
@@ -68,10 +71,31 @@ def events(db: Database) -> EventLog:
 
 
 @pytest.fixture
-def broker(settings: Settings, db: Database, events: EventLog) -> ExecutionBroker:
-    return ExecutionBroker(settings, db, events)
+def broker(settings: Settings, db: Database, events: EventLog) -> Iterator[ExecutionBroker]:
+    made = ExecutionBroker(settings, db, events)
+    yield made
+    for owner in list(made._isolation._sids):  # Windows remembers every container
+        made._isolation.forget(owner)
+    made.close()
 
 
 @pytest.fixture
 def projects(settings: Settings, db: Database, events: EventLog, broker: ExecutionBroker) -> ProjectService:
     return ProjectService(settings, db, events, broker, GitHubConnection(settings.secrets_dir))
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _containers() -> Iterator[None]:
+    """Windows remembers every container, also those of a platform that a test makes by itself."""
+    made: set[str] = set()
+    register = appcontainer.register
+
+    def remember(name: str) -> str:
+        made.add(name)
+        return register(name)
+
+    appcontainer.register = remember
+    yield
+    appcontainer.register = register
+    for name in made & set(appcontainer.registered("sonio.")):
+        appcontainer.unregister(name)

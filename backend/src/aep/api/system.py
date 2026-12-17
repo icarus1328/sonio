@@ -11,11 +11,18 @@ from aep.git_integration.repository import GitError, run_git
 from aep.model_runtime.resources import snapshot
 
 router = APIRouter(tags=["system"])
-_ISOLATED = (
-    "Project code runs in a temporary copy, and Windows blocks writes elsewhere. "
-    "Reading files and network access are not blocked."
-)
-_UNISOLATED = "Isolation is off: project code runs with your full user rights."
+_ISOLATION = {
+    "container": (
+        "The code of each project runs in a Windows container of its own. It cannot open your files, stored sign-ins, "
+        "other projects or programs on this computer. Installing packages, languages without "
+        "built-in support, and programs that you start can use the internet."
+    ),
+    "low-integrity": (
+        "Weak isolation: Windows only blocks writes outside of a temporary copy. Project code can read your files and "
+        "use the network."
+    ),
+    "job-only": "Isolation is off: project code runs with your full user rights.",
+}
 
 
 @router.get("/health")
@@ -37,8 +44,8 @@ def health(c: ContainerDep) -> dict[str, Any]:
             state.ok,
             state.detail + (f" Version {state.version}" if state.version else ""),
         )
-    isolated = c.broker.isolation_mode == "low-integrity"
-    add("Execution broker", isolated, _ISOLATED if isolated else _UNISOLATED)
+    mode = c.broker.isolation_mode
+    add("Execution broker", mode == "container", _ISOLATION[mode])
     reading = c.requirements.reader.available()
     missing = "Attachments cannot be read. Run scripts\\docling.ps1."
     add("Document reader", reading, "docling reads attached PDFs and images." if reading else missing)

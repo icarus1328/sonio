@@ -45,7 +45,7 @@ class WorkflowRunner:
         self._settings = settings
         self._db = db
         self._events = events
-        self._services = make_services(cancelled_for=self._cancelled_for)
+        self._services = make_services(cancelled_for=self._cancelled_for, may_continue=self._may_continue)
         self._stops: dict[str, threading.Event] = {}
         self._running: set[str] = set()
         self._lock = threading.Lock()
@@ -207,15 +207,19 @@ class WorkflowRunner:
             raise ConflictError("The workflow engine is not running.")
         self._pool.submit(self._run, workflow_id)
 
+    def _may_continue(self, workflow_id: str) -> None:
+        if self._cancelled_for(workflow_id)():
+            raise OperationCancelled("Stopped.")
+        with self._db.session() as s:
+            if self._get(s, workflow_id).control_request == "pause":
+                raise _Paused
+
     def _wrap(self, name: str, node: Node) -> Node:
         def run(state: State) -> State:
             workflow_id = state["workflow_id"]
-            if self._cancelled_for(workflow_id)():
-                raise OperationCancelled("Stopped.")
+            self._may_continue(workflow_id)
             with self._db.session() as s:
                 workflow = self._get(s, workflow_id)
-                if workflow.control_request == "pause":
-                    raise _Paused
                 if workflow.stage != name:
                     workflow.stage = name
                     self._events.emit("workflow.stage", STAGES[name], self._scope(workflow), session=s, stage=name)

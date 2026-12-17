@@ -1,13 +1,15 @@
 # Languages
 
-One file for each language that Sonio can build, run and test. It tells the platform how to recognise a project, which programs agents may run, and which commands install, build, test and start it. `guide` is what agents are told.
+Agents can use any language. Those with a file here have built-in support, which is faster and reads test reports exactly. `any.toml` is for all others: there, an agent writes the commands of the project to its `sonio.json`.
+
+Each file describes one language. It tells the platform how to recognise a project, which programs agents may run, and which commands install, build, test and start it. `guide` is what agents are told.
 
 | Part | Meaning |
 |---|---|
-| `engine` | The code that installs packages and reads test reports: `python` or `node`. A language with other tools needs a new one in `backend/src/aep/testing` |
+| `engine` | The code that installs packages and reads test reports: `python`, `node` or `any`. A language with other tools needs a new one in `backend/src/aep/testing` |
 | `keywords` | Words in a request that choose this language for a new project. Those with a capital letter are only found like that |
 | `suggests` | Words that choose it if no keyword of any language occurs |
-| `programs` | What agents may start with `run_command`. With `subcommands`, only those |
+| `programs` | What Sonio starts for this language, and finds first when an agent names it in `run_command` |
 | `commands` | The commands that decide whether something works |
 | `companions` | Packages that another package needs for building and testing |
 
