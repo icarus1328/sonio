@@ -1,6 +1,7 @@
 """Structured proposals that models produce. Code validates them before anything is stored."""
 
 import re
+from collections.abc import Collection
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -13,6 +14,7 @@ class _Proposal(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+_TEST_FILE = re.compile(r"\.(?:test|spec)\.[cm]?[jt]sx?$")
 _MAX_CRITERIA = 40  # asking again costs minutes, so only extremes are refused
 
 
@@ -106,15 +108,15 @@ class DecisionProposal(_Proposal):
 class ArchitecturePlan(_Proposal):
     overview: str
     modules: list[ModuleDesign] = Field(min_length=1, max_length=14)
-    packages: list[str] = Field(max_length=12, description="PyPI packages needed beyond the standard library")
+    packages: list[str] = Field(max_length=12, description="Packages needed beyond the standard library")
     decisions: list[DecisionProposal] = Field(max_length=5)
 
-    def check(self) -> None:
+    def check(self, managed: Collection[str] = ()) -> None:
         paths = [normalise_path(m.path) for m in self.modules]
         if len(set(paths)) != len(paths):
             raise ValueError("Each module path may appear only once.")
         for module, path in zip(self.modules, paths, strict=True):
-            check_product_path(path)
+            check_product_path(path, managed)
             if path.endswith(".py") and not path.endswith("__init__.py") and not module.public_interface:
                 raise ValueError(f"{path} has no public interface.")
             module.path = path
@@ -168,49 +170,56 @@ class EngineeringPlan(_Proposal):
         execution_order({t.key: t.depends_on for t in tasks})
 
 
-def plan_for(modules: list[dict[str, Any]], *, one_agent: bool) -> EngineeringPlan:
-    """A plan without asking a model: one task for each module, or a single one for all of them."""
+def _ordered(modules: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
+    """Files in the order in which they import each other, and Python's package files, which only expose them."""
     paths = [m["path"] for m in modules]
     uses = {m["path"]: [u for u in m.get("uses", []) if u in paths and u != m["path"]] for m in modules}
-    purposes = {m["path"]: m["purpose"] for m in modules}
     try:
         files = execution_order(uses)
     except ValueError:  # the design imports in a circle, which the engineers have to resolve
         files = paths
-    # Package files only expose the others, so they come last and need no task of their own.
     packages = [f for f in files if f.endswith("__init__.py")] if len(files) > 1 else []
-    files = [f for f in files if f not in packages]
-    if not files:
-        files, packages = packages, []
+    return [f for f in files if f not in packages] or packages, packages if len(packages) < len(files) else []
 
-    def task(number: int, title: str, owned: list[str], description: str) -> TaskProposal:
-        proposal = TaskProposal(
-            key=f"T{number}",
-            title=title[:120],
-            description=description[:2000].ljust(10, "."),
-            role="backend_engineer",
-            files=owned[:1],
-            depends_on=[f"T{n}" for n in range(1, number)],
-        )
-        proposal.files = owned  # can be more than a planning model may put into one task
-        return proposal
 
-    listed = {f: f"{f}: {purposes[f]}" for f in [*files, *packages]}
-    if one_agent and len(files) > 1:
-        everything = "\n".join(f"- {text}" for text in listed.values())
-        description = (
-            f"Write all of these files, in this order:\n{everything}\n\n"
-            "You are the only engineer on this program. Nobody else connects the files, so make sure that everything "
-            "one file offers is really used where it is needed, for example the function that creates the database. "
-            "Before you finish, use the program as its user would, starting with a data file that does not exist yet."
-        )
-        tasks = [task(1, "Write the whole program", [*files, *packages], description)]
-    else:
-        tasks = [task(n, f"Implement {f}", [f], listed[f]) for n, f in enumerate(files, 1)]
-        if packages:
-            tasks[-1].files = [*tasks[-1].files, *packages]
-            tasks[-1].description += f"\n\nAlso write {', '.join(packages)}."
+def _task(number: int, title: str, owned: list[str], description: str) -> TaskProposal:
+    proposal = TaskProposal(
+        key=f"T{number}",
+        title=title[:120],
+        description=description[:2000].ljust(10, "."),
+        role="backend_engineer",
+        files=owned[:1],
+        depends_on=[f"T{n}" for n in range(1, number)],
+    )
+    proposal.files = owned  # can be more than a planning model may put into one task
+    return proposal
+
+
+def plan_for(modules: list[dict[str, Any]]) -> EngineeringPlan:
+    """A plan without asking a model: one task for each module."""
+    files, packages = _ordered(modules)
+    purposes = {m["path"]: f"{m['path']}: {m['purpose']}" for m in modules}
+    tasks = [_task(n, f"Implement {f}", [f], purposes[f]) for n, f in enumerate(files, 1)]
+    if packages:  # package files come last and need no task of their own
+        tasks[-1].files = [*tasks[-1].files, *packages]
+        tasks[-1].description += f"\n\nAlso write {', '.join(packages)}."
     return EngineeringPlan(milestones=[MilestoneProposal(title="Implementation", tasks=tasks)])
+
+
+def main_plan(modules: list[dict[str, Any]]) -> EngineeringPlan:
+    """A single task for the main engineer."""
+    files, packages = _ordered(modules)
+    purposes = {m["path"]: m["purpose"] for m in modules}
+    everything = "\n".join(f"- {f}: {purposes[f]}" for f in [*files, *packages])
+    task = _task(
+        1,
+        "Write, run and test everything",
+        [*files, *packages],
+        f"Write all of these files, in this order:\n{everything}\n\n"
+        "Nobody else works on this. Make sure that everything one file offers is really used where it is needed, and "
+        "that the result works when its user starts it for the first time.",
+    )
+    return EngineeringPlan(milestones=[MilestoneProposal(title="Implementation", tasks=[task])])
 
 
 def merge_shared_files(plan: EngineeringPlan) -> None:
@@ -339,7 +348,7 @@ def normalise_path(path: str) -> str:
     return re.sub(r"/+", "/", path.strip().replace("\\", "/")).removeprefix("./")
 
 
-def check_product_path(path: str) -> None:
+def check_product_path(path: str, managed: Collection[str] = ()) -> None:
     """Planned files must be safe and must not claim files that belong to QA or to the platform."""
     from pathlib import Path
 
@@ -350,9 +359,9 @@ def check_product_path(path: str) -> None:
     if path.endswith("/") or "." not in path.rsplit("/", 1)[-1]:
         raise ValueError(f"{path} is a directory. List individual files.")
     folders, name = path.split("/")[:-1], path.rsplit("/", 1)[-1]
-    if "tests" in folders or name.startswith("test_") or name == "conftest.py":
+    if "tests" in folders or name.startswith("test_") or name == "conftest.py" or _TEST_FILE.search(name):
         raise ValueError(f"{path}: do not plan test files. Tests are added separately.")
-    if path in {"pyproject.toml", "requirements.txt", ".gitignore", "README.md"}:
+    if path in {".gitignore", "README.md", *managed}:
         raise ValueError(f"{path} is managed by the platform. Do not plan it.")
 
 

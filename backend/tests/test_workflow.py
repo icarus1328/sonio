@@ -2,10 +2,12 @@
 
 import threading
 import time
+from pathlib import Path
 
 import pytest
 from scripted import ScriptedProvider, call
 from sqlalchemy import select
+from sqlalchemy import text as sql
 
 from aep.agents.skills import GUIDES, Activity
 from aep.application.container import Container
@@ -118,7 +120,8 @@ def make(settings, db, provider):
     containers = []
 
     def build(**overrides):
-        values = {"inference_retry_delay_s": 0.1, "max_repair_attempts": 2, "simple_plan_modules": 0, **overrides}
+        values = {"inference_retry_delay_s": 0.1, "max_repair_attempts": 2, "simple_plan_modules": 0}
+        values |= {"main_agent_modules": 0, **overrides}
         c = Container(settings.model_copy(update=values), {"scripted": provider})
         c.start()
         containers.append(c)
@@ -296,9 +299,9 @@ def test_plan_approval_gate(make, provider):
 STORE = "READY = []\n\n\ndef prepare():\n    READY.append(1)\n\n\ndef total(a, b):\n    return a + b\n"
 
 
-@pytest.mark.parametrize("one_agent", [False, True])
-def test_small_programs_by_several_agents_or_by_one(make, provider, one_agent):
-    c = make(simple_plan_modules=4)
+@pytest.mark.parametrize("alone", [False, True])
+def test_small_programs_by_the_team_or_by_the_main_engineer(make, provider, alone):
+    c = make(simple_plan_modules=4, main_agent_modules=8)
     with c.db.session() as s:
         model = s.get(ModelConfiguration, c.models.for_role("default").id)
         model.thinking_levels, model.reasoning_effort, model.careful_effort = ["low", "high"], "low", "high"
@@ -316,31 +319,39 @@ def test_small_programs_by_several_agents_or_by_one(make, provider, one_agent):
     unit = "from app import store\n\n\ndef test_total():\n    assert store.total(1, 1) == 2\n"
     store = call("write_file", path="app/store.py", content=STORE)
     save = [call("write_file", path="app/calc.py", content=text) for text in (forgetful, complete)]
-    if one_agent:
-        provider.script("backend engineer", store, save[0], write_unit(unit), FINISH, save[1], FINISH)
+    if alone:
+        tests = lambda r: call("write_file", path=own_file(r, "Acceptance test file: "), content=CLI_TESTS)  # noqa: E731
+        provider.script("build a whole piece", store, save[0], tests, FINISH, save[1], FINISH)
     else:
         told = call("finish", summary="Offers total. Callers must run prepare first")
         provider.script("backend engineer", store, write_unit(unit), told)
         provider.script("backend engineer", save[0], write_unit(unit), FINISH, save[1], FINISH)
-    provider.script("QA engineer", write_acceptance(CLI_TESTS), FINISH)
-    provider.script("ReviewReport", {"findings": []})
+        provider.script("QA engineer", write_acceptance(CLI_TESTS), FINISH)
+        provider.script("ReviewReport", {"findings": []})
     provider.script("TrialPlan", {"scenarios": []})
     project = c.projects.create("Calculator")
-    c.projects.update_settings(project.id, {"one_agent": one_agent})
+    c.projects.update_settings(project.id, {"team": not alone})
     wf = c.workflows.create(project.id, "Build a calculator that adds two numbers")
     assert wait(c, wf.id).verdict == "VERIFIED"
     tasks = sorted(rows(c, Task, wf.id), key=lambda t: t.number)
     both = ["app/store.py", "app/calc.py"]
-    assert [t.owned_paths for t in tasks[:-1]] == ([both] if one_agent else [both[:1], both[1:]])
+    if alone:
+        assert len(tasks) == 1 and tasks[0].owned_paths[:2] == both and "acceptance" in tasks[0].owned_paths[2]
+    else:
+        assert [t.owned_paths for t in tasks[:-1]] == [both[:1], both[1:]]
     assert "prepare()" in (c.projects.workspace(project) / "app/calc.py").read_text()
     seen = "\n".join(m.content for r in provider.requests for m in r.messages)
     assert "app/store.py offers prepare, but nothing" in seen
-    assert ("Callers must run prepare first" in seen) is not one_agent  # the next agent is told
+    assert ("Callers must run prepare first" in seen) is not alone  # the next agent is told
     runs = {r.role: r.model_options["reasoning_effort"] for r in rows(c, AgentRun, wf.id)}
-    careful = {"product_analyst", "software_architect", "code_reviewer", "user_tester"}
-    assert runs == {**dict.fromkeys(careful, "high"), "backend_engineer": "low", "qa_engineer": "low"}
+    careful = dict.fromkeys(["product_analyst", "software_architect", "user_tester"], "high")
+    workers = {"main_engineer": "low"}
+    if not alone:
+        workers = {"backend_engineer": "low", "qa_engineer": "low", "code_reviewer": "high"}
+    assert runs == careful | workers
+    assert rows(c, Deliverable, wf.id)[0].report["main_engineer"] is alone
     sent = {(r.json_schema or {}).get("title", "tools"): r.reasoning_effort for r in provider.requests}
-    assert sent["RequestCoverage"] == sent["ReviewReport"] == "high" and sent["tools"] == "low"
+    assert sent["RequestCoverage"] == "high" and (alone or sent["ReviewReport"] == "high") and sent["tools"] == "low"
 
 
 def test_what_the_specification_leaves_out_is_noticed(make, provider):
@@ -406,7 +417,7 @@ def test_skills_reach_each_activity_and_a_mistaken_finding_is_dismissed(make, pr
     provider.script(
         "backend engineer",
         call("write_file", path="app/calc.py", content=GOOD),
-        call("run_python", code=tamper),  # the platform has to undo this
+        call("run_script", code=tamper),  # the platform has to undo this
         write_unit(),
         FINISH,
     )
@@ -438,7 +449,7 @@ def test_skills_reach_each_activity_and_a_mistaken_finding_is_dismissed(make, pr
     prompts = [(r.messages[0].content, {t.name for t in r.tools}) for r in provider.requests]
     for activity, guide in GUIDES.items():
         found = [tools for text, tools in prompts if guide.text in text]
-        assert found or activity == Activity.DIAGNOSE  # nothing failed here
+        assert found or activity in (Activity.DIAGNOSE, Activity.BUILD)  # nothing failed, and a team worked
         assert all(tools <= set(by_role[role].tools) for role in guide.roles for tools in found)
     assert "Not a real problem" in provider.requests[-1].messages[1].content  # the reviewer sees the reply
 
@@ -625,7 +636,7 @@ def test_work_in_one_of_several_repositories(make, provider, tmp_path):
     assert (baseline.passed, baseline.total) == (1, 1)  # the tests that the repository brought along
     seen = "\n".join(m.content for r in provider.requests for m in r.messages)
     assert "files in frontend must not be changed" in seen
-    assert "backend/ is Python" in seen and "frontend/ contains no Python" in seen
+    assert "backend/ is Python" in seen and "frontend/ cannot be built and tested here" in seen
 
 
 def test_a_program_that_stays_wrong_is_not_verified(make, provider):
@@ -663,3 +674,94 @@ def test_request_must_be_meaningful(make):
     project = c.projects.create("X")
     with pytest.raises(InvalidInputError):
         c.workflows.create(project.id, "  short ")
+
+
+JS_CALC = """export function add(a, b) {
+  if (typeof a !== "number" || typeof b !== "number") throw new TypeError("numbers only");
+  return a %s b;
+}
+"""
+JS_TESTS = """import assert from "node:assert/strict";
+import { test } from "node:test";
+import { add } from "../../../src/calc.js";
+
+test("AC 1: adds", () => assert.equal(add(2, 3), 5));
+test("AC 2: rejects text", () => assert.throws(() => add("a", 1), TypeError));
+"""
+
+
+def test_the_main_engineer_builds_in_javascript(make, provider):
+    """One agent writes, runs and repairs. The results come from Node, and what a command changes is discarded."""
+    c = make(main_agent_modules=8)
+    provider.script("RequirementsSpec", SPEC)
+    provider.script("RequestCoverage", COVERED)
+    module = {"path": "src/calc.js", "purpose": "Maths", "public_interface": ["add(a, b)"], "uses": []}
+    provider.script("ArchitecturePlan", {**ARCHITECTURE, "modules": [module]})
+    tests = lambda r: call("write_file", path=own_file(r, "Acceptance test file: "), content=JS_TESTS)  # noqa: E731
+    provider.script(
+        "build a whole piece",
+        call("write_file", path="src/calc.js", content="export function add(a, b) {"),  # refused: does not parse
+        call("write_file", path="src/calc.js", content=JS_CALC % "-"),
+        tests,
+        call("run_script", code="import { add } from './src/calc.js';\nconsole.log('value', add(2, 3));"),
+        call("run_command", command="node --version && whoami"),
+        call("run_command", command="node src/calc.js"),
+        FINISH,
+        FINISH,
+        FINISH,  # claims success three times, so the platform's own run decides
+        call("write_file", path="src/calc.js", content=JS_CALC % "+"),
+        FINISH,
+    )
+    project = c.projects.create("Calculator", language="javascript")
+    wf = c.workflows.create(project.id, "Build a calculator that adds two numbers")
+    done = wait(c, wf.id)
+    assert (done.verdict, done.error) == ("VERIFIED", None)
+    seen = "\n".join(m.content for r in provider.requests for m in r.messages)
+    for shown in ("was saved but has", "value -1", "There is no shell", "(no output)"):
+        assert shown in seen, shown
+    tasks = rows(c, Task, wf.id)
+    assert [(t.role, t.attempts) for t in tasks] == [("main_engineer", 1)]
+    assert {r.role for r in rows(c, AgentRun, wf.id)} == {"product_analyst", "software_architect", "main_engineer"}
+
+
+def test_packages_that_an_agent_wants_need_consent(make, provider):
+    c = make(main_agent_modules=8)
+    provider.script("RequirementsSpec", SPEC)
+    provider.script("RequestCoverage", COVERED)
+    provider.script("ArchitecturePlan", ARCHITECTURE)
+    install = call("run_command", command="pip install some-unknown-package")
+    good = call("write_file", path="app/calc.py", content=GOOD)
+    tests = lambda r: call("write_file", path=own_file(r, "Acceptance test file: "), content=ACCEPTANCE)  # noqa: E731
+    provider.script("build a whole piece", good, install)
+    _, wf = start(c)
+    wait(c, wf.id, "AWAITING_APPROVAL")
+    approval = rows(c, Approval, wf.id)[0]
+    assert approval.details == {"packages": ["some-unknown-package"]}
+    assert [r.status for r in rows(c, AgentRun, wf.id) if r.role == "main_engineer"] == ["INTERRUPTED"]
+    provider.script("build a whole piece", install, good, tests, FINISH)
+    c.workflows.decide(approval.id, False, "Too big")
+    assert wait(c, wf.id).verdict == "VERIFIED"
+    assert "does not want some-unknown-package to be installed: Too big" in "\n".join(
+        m.content for r in provider.requests for m in r.messages
+    )
+
+
+def test_a_deleted_project_leaves_nothing_behind(make, provider):
+    c = make()
+    script_success(provider)
+    other = c.projects.create("Other")
+    project, wf = start(c)
+    with pytest.raises(ConflictError, match="still being built"):
+        c.projects.delete(project.id)
+    wait(c, wf.id)
+    folder = c.projects.workspace(project)
+    logs = [Path(r.transcript_path) for r in rows(c, AgentRun, wf.id)]
+    assert folder.exists() and logs and all(p.exists() for p in logs)
+    c.projects.delete(project.id)
+    assert not folder.exists() and not any(p.exists() for p in logs)
+    assert [p.name for p in c.settings.projects_dir.iterdir()] == [other.slug]
+    with c.db.session() as s:
+        for table in ("workflows", "tasks", "agent_runs", "command_runs", "evidence", "approvals"):
+            assert s.scalar(sql(f"SELECT count(*) FROM {table}")) == 0, table
+        assert s.scalar(sql("SELECT count(*) FROM checkpoints WHERE thread_id = :w"), {"w": wf.id}) == 0
+    assert [p.id for p in c.projects.all_projects()] == [other.id]

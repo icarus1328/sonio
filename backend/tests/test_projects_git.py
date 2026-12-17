@@ -1,10 +1,13 @@
 import subprocess
+import sys
+import time
 
 import pytest
 
 from aep.domain.errors import ConflictError, InvalidInputError, NotFoundError
 from aep.git_integration.repository import GitError, GitRepository, run_git
 from aep.observability.events import Scope
+from aep.project_management.projects import _rename
 from aep.project_management.sources import parse_source, parse_sources
 from aep.testing.toolchains import TOOLCHAINS
 
@@ -50,14 +53,14 @@ def test_import_rejects_bad_paths(projects, bad):
         projects.create("X", sources=[(bad, "")])
 
 
-def test_a_repository_without_python_is_refused(projects, settings, tmp_path):
+def test_a_repository_without_a_known_language_is_refused(projects, settings, tmp_path):
     other = tmp_path / "site"
     other.mkdir()
     git(other, "init", "-q")
-    (other / "index.js").write_text("export {}")
+    (other / "main.rs").write_text("fn main() {}")
     git(other, "add", "-A")
     git(other, "commit", "-qm", "first")
-    with pytest.raises(InvalidInputError, match="no Python"):
+    with pytest.raises(InvalidInputError, match="build and test"):
         projects.create("Site", sources=[(str(other), "")])
     assert list(settings.projects_dir.iterdir()) == []
 
@@ -113,7 +116,7 @@ def test_environment_installs_and_project_code_cannot_change_it(projects, broker
     project = projects.create("Environment")
     ws = projects.workspace(project)
     toolchain.scaffold(ws, project.name)
-    toolchain.install(ws, [])
+    toolchain.install(ws, [], broker.install)
     (ws / "attack.py").write_text(
         "import pathlib, pytest\n"
         "try:\n  pathlib.Path(pytest.__file__).write_text('x'); print('ESCAPED')\n"
@@ -124,9 +127,9 @@ def test_environment_installs_and_project_code_cannot_change_it(projects, broker
 
 
 @pytest.mark.parametrize("package", ["--index-url=http://x", "git+https://x/y", "../local", "a b", "x @ file:///c"])
-def test_only_plain_package_names_can_be_installed(tmp_path, package):
+def test_only_plain_package_names_can_be_installed(tmp_path, broker, package):
     with pytest.raises(InvalidInputError):
-        TOOLCHAINS["python"].install(tmp_path, [package])
+        TOOLCHAINS["python"].install(tmp_path, [package], broker.install)
 
 
 # Several repositories
@@ -198,8 +201,8 @@ def test_several_repositories_become_one_project_with_their_history(projects, tm
     assert repo.tracked_files() == files
     assert repo.status() == [] and project.base_branch == "main" and project.toolchain == "python"
     assert {c["subject"] for c in repo.log()} >= {"start of shop-api", "start of shop-site", "Create project"}
-    described = [(s["folder"], s["branch"], s["python"]) for s in project.sources]
-    assert described == [("backend", "trunk", True), ("shop-site", "main", False)]
+    described = [(s["folder"], s["branch"], s["languages"]) for s in project.sources]
+    assert described == [("backend", "trunk", ["python"]), ("shop-site", "main", [])]
     assert project.sources[0]["commit"] == GitRepository(api).head()
     python = TOOLCHAINS["python"]
     assert python.parts(ws) == ["backend"] and python.declared_packages(ws) == ["fastapi"]
@@ -218,7 +221,7 @@ def test_one_unusable_repository_leaves_nothing_behind(projects, settings, tmp_p
     with pytest.raises(InvalidInputError, match="neither a GitHub link"):
         projects.create("X", sources=[(str(good), ""), ("C:/does/not/exist", "")])
     js = [repository(tmp_path / n, {"a.js": "1"}) for n in ("one", "two")]
-    with pytest.raises(InvalidInputError, match="no Python"):
+    with pytest.raises(InvalidInputError, match="JavaScript and TypeScript need"):
         projects.create("X", sources=[(str(p), "") for p in js])
     assert list(settings.projects_dir.iterdir()) == []
 
@@ -226,8 +229,8 @@ def test_one_unusable_repository_leaves_nothing_behind(projects, settings, tmp_p
 @pytest.mark.parametrize(
     ("problem", "shown"),
     [
-        ("remote: Repository not found.", "sign in once"),
-        ("fatal: could not read Username for 'https://github.com'", "sign in once"),
+        ("remote: Repository not found.", "connect a GitHub account"),
+        ("fatal: could not read Username for 'https://github.com'", "connect a GitHub account"),
         ("fatal: Remote branch nope not found in upstream origin", "no branch 'nope'"),
         ("fatal: unable to access: Could not resolve host: github.com", "internet connection"),
     ],
@@ -239,3 +242,14 @@ def test_download_problems_are_explained(monkeypatch, tmp_path, problem, shown):
     monkeypatch.setattr("aep.git_integration.repository.run_git", fail)
     with pytest.raises(GitError, match=shown):
         GitRepository.download("https://github.com/o/r.git", "nope", tmp_path / "x")
+
+
+def test_a_folder_that_a_program_uses_for_a_moment_is_still_moved(tmp_path):
+    folder, target = tmp_path / "a", tmp_path / "b"
+    folder.mkdir()
+    with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(2)"], cwd=folder):
+        time.sleep(0.5)
+        with pytest.raises(PermissionError):
+            _rename(folder, target, patience_s=0)
+        _rename(folder, target)
+    assert target.is_dir() and not folder.exists()

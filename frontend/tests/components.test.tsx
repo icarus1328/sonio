@@ -4,6 +4,8 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 import RequirementGenerator from "@/app/requirements/page";
 import { CloudModels } from "@/components/CloudModels";
 import { ModelLibrary } from "@/components/ModelLibrary";
+import { DeleteProject } from "@/components/DeleteProject";
+import { GitHub } from "@/components/GitHub";
 import { NewWork } from "@/components/NewWork";
 import { splitDiff } from "@/components/workspace/Code";
 import { Timeline } from "@/components/workspace/Timeline";
@@ -156,7 +158,7 @@ test("a project can consist of several repositories", async () => {
   const user = userEvent.setup();
   let body: { sources: unknown } | null = null;
   fetchMock.mockImplementation(async (_: string, init?: RequestInit) => {
-    body ??= JSON.parse(String(init?.body));
+    if (init?.body) body ??= JSON.parse(String(init.body));
     return reply({ id: "p1" }, 201);
   });
   render(<NewWork />);
@@ -189,6 +191,47 @@ test("a rejected repository shows the reason and stays on the page", async () =>
   await userEvent.click(screen.getByRole("button", { name: "Start work" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("not the root of a Git repository");
   expect(push).not.toHaveBeenCalled();
+});
+
+const project = {
+  id: "p1", name: "Shop", objective: "Sell", origin: "imported" as const, base_branch: "main", toolchain: "python", sources: [], settings: {},
+  created_at: "2026-01-01T00:00:00Z", latest_workflow: null,
+};
+
+test("deleting a project takes a second step that says what is lost", async () => {
+  const done = vi.fn();
+  fetchMock.mockImplementation(async () => new Response(null, { status: 204 }));
+  render(<DeleteProject project={project} onDone={done} />);
+  await userEvent.click(screen.getByRole("button", { name: "Delete Shop" }));
+  expect(screen.getByText(/cannot be undone/)).toHaveTextContent("copied from are not touched");
+  expect(fetchMock).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByRole("button", { name: "Delete for good" }));
+  await waitFor(() => expect(done).toHaveBeenCalled());
+  expect(fetchMock.mock.calls.map((c) => `${c[1].method} ${new URL(c[0]).pathname}`)).toEqual(["DELETE /api/projects/p1"]);
+});
+
+test("a project with active work cannot be deleted", async () => {
+  render(<DeleteProject project={{ ...project, latest_workflow: workflow({ status: "RUNNING" }) }} onDone={vi.fn()} />);
+  await userEvent.click(screen.getByRole("button", { name: "Delete Shop" }));
+  expect(screen.getByText(/still being built/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Delete for good" })).toBeNull();
+});
+
+test("a GitHub account is chosen in Protocols and its repositories are offered", async () => {
+  let account: string | null = null;
+  fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
+    if (url.endsWith("/github/repositories")) return reply([{ name: "alice/shop", url: "https://github.com/alice/shop", private: true }]);
+    if (init?.method === "PUT") account = (JSON.parse(String(init.body)) as { account: string }).account;
+    return reply({ available: true, accounts: ["alice"], account, signing_in: false, error: null });
+  });
+  const { unmount } = render(<GitHub />);
+  await userEvent.click(await screen.findByRole("button", { name: "Use alice" }));
+  expect(await screen.findByRole("button", { name: "Disconnect" })).toBeInTheDocument();
+  unmount();
+  const { container } = render(<NewWork />);
+  await userEvent.click(screen.getByLabelText("Existing repositories"));
+  expect(await screen.findByText("Type to search the repositories of alice.")).toBeInTheDocument();
+  await waitFor(() => expect(container.querySelector("datalist option")).toHaveTextContent("alice/shop (private)"));
 });
 
 test("a run shows the skill that it used", () => {

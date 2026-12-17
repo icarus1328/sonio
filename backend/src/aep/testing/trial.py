@@ -49,10 +49,10 @@ class TrialJudgements(_Part):
     judgements: list[TrialJudgement]
 
 
-def trial_script(module: str, scenarios: list[dict[str, Any]]) -> str:
+def trial_script(command: list[str], scenarios: list[dict[str, Any]]) -> str:
     """A program that runs every scenario in an empty folder of its own and records what happened."""
     return f"""\
-import json, pathlib, subprocess, sys, tempfile
+import json, pathlib, subprocess, tempfile
 
 results = []
 for scenario in json.loads({json.dumps(scenarios)!r}):
@@ -63,7 +63,7 @@ for scenario in json.loads({json.dumps(scenarios)!r}):
     for step in scenario["steps"]:
         args = [a.replace("{{dir}}", folder.as_posix()) for a in step["args"]]
         try:
-            done = subprocess.run([sys.executable, "-m", {module!r}, *args], stdin=subprocess.DEVNULL,
+            done = subprocess.run([*{command!r}, *args], stdin=subprocess.DEVNULL,
                                   capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20)
             steps.append({{"exit_code": done.returncode, "output": (done.stdout + done.stderr)[-3000:]}})
         except subprocess.TimeoutExpired:

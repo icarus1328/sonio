@@ -12,19 +12,19 @@ from aep.domain.errors import OperationCancelled, PolicyViolationError
 from aep.execution.paths import PROTECTED, is_secret, resolve_in_workspace
 from aep.git_integration.repository import GitRepository
 from aep.model_runtime.types import ToolSpec
+from aep.testing.python_toolchain import python_syntax_problem
 
 _MAX_READ_CHARS = 16_000
 _MAX_WRITE_CHARS = 200_000
 _MAX_MATCHES = 40
 _MAX_EARLY_FINISHES = 2
-SCRATCH_SCRIPT = "_aep_scratch.py"
 
 
-def _spec(name: str, description: str, **properties: str) -> ToolSpec:
+def _spec(name: str, description: str, optional: tuple[str, ...] = (), **properties: str) -> ToolSpec:
     schema = {
         "type": "object",
         "properties": {k: {"type": "string", "description": v} for k, v in properties.items()},
-        "required": list(properties),
+        "required": [k for k in properties if k not in optional],
     }
     return ToolSpec(name, description, schema)
 
@@ -49,16 +49,45 @@ SPECS = {
             new_text="The text to put in its place",
         ),
         _spec(
-            "run_python",
-            "Run a short Python script in the project root and return what it prints. Use it to calculate expected "
+            "delete_file",
+            "Delete a file that was created in this task and is not needed. Older files cannot be deleted.",
+            path="File path from the project root",
+        ),
+        _spec(
+            "run_command",
+            "Run one command in the project and return its output and exit code, for example to start the program as "
+            "its user would, or to run one test file. Programs of this project's language are allowed, such as python, "
+            "pytest, node, npm and tsc. It runs in a temporary copy: changes it makes to files are discarded, so "
+            "change files with the other tools, and use run_script for several steps on the same data. There is no "
+            "shell: no cd, &&, pipes or redirects. It is stopped after 60 seconds, so do not start servers with it. "
+            "An exception is installing a package with `npm install <name>` or `pip install <name>`, which stays.",
+            optional=("folder",),
+            command="The program and its arguments",
+            folder="Folder of the project to run it in. Leave it out for the project root",
+        ),
+        _spec(
+            "run_script",
+            "Run a short script in the project's language and return what it prints. Use it to calculate expected "
             "values and to see what code really does, instead of working things out in your head. It runs in a "
             "temporary copy of the project: changes it makes to files are discarded.",
-            code="The script. Print what you want to know",
+            code="The script, as if it were a file in the project root. Print what you want to know",
         ),
-        _spec("run_tests", "Compile the project and run its tests. Returns the real output."),
+        _spec("run_tests", "Build the project and run its tests. Returns the real output."),
         _spec("finish", "Report that the task is done.", summary="What you did, in one or two sentences"),
     ]
 }
+
+
+_REQUIRE = 'import { createRequire as _aepRequire } from "node:module"; const require = _aepRequire(import.meta.url);'
+
+
+def _renamed(spec: ToolSpec, arguments: dict[str, Any]) -> dict[str, Any]:
+    """Accept a wrong argument name, such as `cmd` for `command`, if only one meaning is possible."""
+    missing = [k for k in spec.parameters["required"] if k not in arguments]
+    unknown = [k for k, v in arguments.items() if k not in spec.parameters["properties"] and isinstance(v, str)]
+    if len(missing) == 1 and len(unknown) == 1:
+        return {missing[0] if k == unknown[0] else k: v for k, v in arguments.items()}
+    return arguments
 
 
 @dataclass(frozen=True)
@@ -82,9 +111,15 @@ class Actions:
     """What the tools that run something are connected to."""
 
     run_tests: Callable[[], ToolResult]
-    run_script: Callable[[str], ToolResult]  # takes the name of a script in the project root
+    run_script: Callable[[str], ToolResult]  # takes the path of a script in the project
     check_finish: Callable[[], str | None] = lambda: None  # always refuses
     check_quality: Callable[[], str | None] = lambda: None  # refuses a limited number of times
+    run_command: Callable[[str, str], ToolResult] = lambda command, folder: ToolResult(False, "Not available.")
+    syntax_problem: Callable[[str, str], str | None] = lambda path, content: (
+        python_syntax_problem(path, content) if path.endswith(".py") else None
+    )
+    is_new: Callable[[str], bool] = lambda path: False  # whether a file was created in this task
+    scratch: str = "_aep_scratch.py"  # where run_script puts its script
 
 
 class Toolbox:
@@ -103,12 +138,14 @@ class Toolbox:
         """Run one tool call. Problems the model can fix are returned to it, not raised."""
         if name not in SPECS or name not in self._permissions.tools:
             return ToolResult(False, f"There is no tool '{name}'. Available: {', '.join(s.name for s in self.specs)}.")
+        arguments = _renamed(SPECS[name], arguments)
         required = SPECS[name].parameters["required"]
         missing = [k for k in required if not isinstance(arguments.get(k), str)]
         if missing:
             return ToolResult(False, f"{name} needs these text arguments: {', '.join(missing)}.")
         try:
-            return getattr(self, f"_{name}")(**{k: arguments[k] for k in required})
+            given = {k: v for k, v in arguments.items() if k in SPECS[name].parameters["properties"]}
+            return getattr(self, f"_{name}")(**{k: v for k, v in given.items() if isinstance(v, str)})
         except PolicyViolationError as exc:
             return ToolResult(False, exc.message)
         except OperationCancelled:
@@ -180,6 +217,16 @@ class Toolbox:
             return ToolResult(False, f"old_text {found} in {relative}. {hint}")
         return self._store(target, relative, text.replace(old_text, new_text))
 
+    def _delete_file(self, path: str) -> ToolResult:
+        target, relative = self._check_write(path)
+        if not target.is_file():
+            return ToolResult(False, f"{relative} does not exist.")
+        if not self._actions.is_new(relative):
+            return ToolResult(False, f"{relative} is older than this task and cannot be deleted.")
+        target.unlink()
+        self._unchanged_result = None
+        return ToolResult(True, f"Deleted {relative}.")
+
     def _store(self, target: Path, relative: str, content: str) -> ToolResult:
         self._unchanged_result = None
         note = ""
@@ -187,13 +234,8 @@ class Toolbox:
             content, note = tidy, " Stray patch markers were removed."
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content if content.endswith("\n") or not content else content + "\n", "utf-8", newline="\n")
-        if relative.endswith(".py"):
-            try:
-                ast.parse(content)
-            except SyntaxError as exc:
-                line = (content.splitlines() or [""])[min(exc.lineno or 1, content.count("\n") + 1) - 1]
-                where = f"{relative} was saved but has a syntax error on line {exc.lineno}: {exc.msg}"
-                return ToolResult(False, f"{where}\nThat line is: {line.strip()[:200]}")
+        if problem := self._actions.syntax_problem(relative, content):
+            return ToolResult(False, f"{relative} was saved but has {problem}")
         return ToolResult(True, f"Saved {relative} ({content.count(chr(10)) + 1} lines).{note}")
 
     def _run_tests(self) -> ToolResult:
@@ -203,12 +245,20 @@ class Toolbox:
         self._unchanged_result = self._actions.run_tests()
         return self._unchanged_result
 
-    def _run_python(self, code: str) -> ToolResult:
+    def _run_command(self, command: str, folder: str = "") -> ToolResult:
+        self._unchanged_result = None  # it may install a package
+        folder = folder.strip().replace("\\", "/").strip("/")
+        return self._actions.run_command(command, "" if folder == "." else folder)
+
+    def _run_script(self, code: str) -> ToolResult:
         # A workspace file, so that it runs under the same isolation and can import the project.
-        script = self._workspace / SCRATCH_SCRIPT
-        script.write_text(strip_code_fence(code), "utf-8", newline="\n")
+        script = self._workspace / self._actions.scratch
+        code = strip_code_fence(code)
+        if script.suffix in (".mjs", ".mts") and re.search(r"\brequire\(", code) and "createRequire" not in code:
+            code = f"{_REQUIRE} {code}"  # models mix both module systems; on one line, so that line numbers stay right
+        script.write_text(code, "utf-8", newline="\n")
         try:
-            return self._actions.run_script(SCRATCH_SCRIPT)
+            return self._actions.run_script(self._actions.scratch)
         finally:
             script.unlink(missing_ok=True)
 

@@ -10,16 +10,14 @@ from aep.orchestration.context import RunContext, render_files
 from aep.orchestration.engineering import EngineeringNodes
 from aep.orchestration.planning import known_failures
 from aep.orchestration.services import Services, State
-from aep.testing.programs import find_programs
 from aep.testing.trial import (
-    TRIAL_SCRIPT,
     TrialJudgements,
     TrialPlan,
     compare,
-    trial_script,
 )
 
 _MAX_FIXES = 3
+_CRASHES = ("Traceback (most recent", "\nNode.js v")  # what an interpreter prints when a program dies
 _COMMIT = "Fix defects found by using the program"
 
 
@@ -30,7 +28,7 @@ class TrialNodes:
 
     def trial(self, state: State) -> State:
         ctx = self._s.context(state)
-        programs = find_programs(ctx.workspace, ctx.product_files())
+        programs = list(ctx.programs())
         if not programs:
             return {}
         trial = ctx.workflow.trial
@@ -53,7 +51,7 @@ class TrialNodes:
         usage = self._s.verifier.usage(ctx, program)
         prompt = (
             f'A developer asked for this:\n"""\n{ctx.workflow.request}\n"""\n\n'
-            f"The program is started with: python -m {program}\nIts help text:\n{usage}\n\n"
+            f"The program is started with: {program}\nIts help text:\n{usage}\n\n"
             "Plan how to try it out. Go through the request from start to end and try every command, option, rule and "
             "output that it describes, in normal use and with invalid input. Each scenario starts in a new, empty "
             "folder, and its steps run one after the other. Put every data and input file into that folder by writing "
@@ -69,13 +67,10 @@ class TrialNodes:
         active = [s for s in trial["scenarios"] if s["status"] != "dismissed"]
         if not active:
             return
-        script = ctx.workspace / TRIAL_SCRIPT
         plain = [{"files": s["files"], "steps": s["steps"]} for s in active]
-        script.write_text(trial_script(trial["program"], plain), "utf-8", newline="\n")
-        try:
-            results = self._s.verifier.trial(ctx, TRIAL_SCRIPT)
-        finally:
-            script.unlink(missing_ok=True)
+        # Earlier versions only stored the name of a Python module.
+        program = trial["program"] if " " in trial["program"] else f"python -m {trial['program']}"
+        results = self._s.verifier.trial(ctx, program, plain)
         if results is None or len(results) != len(active):
             trial["error"] = "The trial run ended without a result. The program may never end or use too much memory."
             return
@@ -109,7 +104,7 @@ class TrialNodes:
             answer = answers.get(number)
             # These are never a matter of opinion.
             printed = [p for p in scenario["protocol"].split("\n") if not p.startswith(("$ program", "WRONG:"))]
-            broken = "Traceback (most recent" in scenario["protocol"] or set(printed) == {"(no output)"}
+            broken = any(m in scenario["protocol"] for m in _CRASHES) or set(printed) == {"(no output)"}
             mistaken = answer is not None and not answer.program_is_wrong and not broken
             scenario["status"] = "dismissed" if mistaken else "failed"
             scenario["reason"] = answer.reason if answer else None
@@ -128,19 +123,21 @@ class TrialNodes:
             f"{n}. {s['demand']}\n{s['protocol'][:2500]}" + (f"\nComment: {s['reason']}" if s["reason"] else "")
             for n, s in enumerate(failed, 1)
         )
-        product = [f for f in ctx.product_files() if f.endswith(".py")]
+        product = [f for f in ctx.product_files() if ctx.toolchain.is_source(f)]
         trial["fixes"] += 1
-        with self._s.agents.session("backend_engineer", Activity.REPAIR, _COMMIT, ctx.scope(), ctx.cancelled) as agent:
-            toolbox = self._engineering.toolbox(ctx, agent, [*product, "tests/unit/**"], None)
+        with self._s.agents.session(
+            self._s.engineer(ctx), Activity.REPAIR, _COMMIT, ctx.scope(), ctx.cancelled
+        ) as agent:
+            toolbox = self._engineering.toolbox(ctx, agent, [*product, *ctx.unit_tests], None)
             files = render_files(ctx.workspace, product, agent.context_chars // 2)
             agent.summary = self._engineering.attempt(
                 agent,
                 f"Specification:\n{self._s.specification(ctx)}\n\nFiles:\n{files}\n\n"
-                f"The finished program was started with `python -m {trial['program']}` and used as the developer "
+                f"The finished program was started with `{trial['program']}` and used as the developer "
                 f"described it. {trial['error'] or ''} This went wrong ({{dir}} is a new, empty folder):\n\n{protocol}"
                 "\n\nFind the cause of each problem in the code and fix it. If a unit test demands the wrong "
                 "behaviour, correct that test. Check the result by starting the program in the same way with "
-                "run_python and subprocess. Run the tests, then finish.",
+                "run_script, which can start it several times. Run the tests, then finish.",
                 toolbox,
                 heat=0.15 * (trial["fixes"] - 1),
             )

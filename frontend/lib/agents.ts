@@ -6,6 +6,7 @@ const AGENTS: Record<string, string> = {
   product_analyst: "Aristotle (Product Analyst)",
   software_architect: "Plato (Software Architect)",
   project_manager: "Confucius (Project Manager)",
+  main_engineer: "Hypatia (Main Engineer)",
   backend_engineer: "Leibniz (Backend Engineer)",
   database_engineer: "Diderot (Database Engineer)",
   integration_engineer: "Spinoza (Integration Engineer)",

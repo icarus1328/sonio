@@ -65,7 +65,7 @@ def render_report(data: dict[str, Any]) -> str:
         lines += ["", "## Architecture decisions", ""]
         lines += [f"- **ADR {d['number']}: {d['title']}.** {d['decision']}" for d in data["decisions"]]
     if data["trial"]:
-        lines += ["", "## Trial run", "", f"`python -m {data['trial']['program']}`: {data['trial_summary']}.", ""]
+        lines += ["", "## Trial run", "", f"`{data['trial']['program']}`: {data['trial_summary']}.", ""]
         lines += _table(
             ["Tried", "Result", "Remark"],
             [[s["demand"], s["status"], s["reason"] or ""] for s in data["trial"]["scenarios"]],
@@ -83,5 +83,11 @@ def render_report(data: dict[str, Any]) -> str:
     lines += [f"- `{f['path']}` ({f['change']}, +{f['added']} -{f['removed']})" for f in data["files"]]
     lines += ["", "## Limits of this verification", ""]
     lines.append("- Tests and reviews were produced by local models. Review the change before relying on it.")
+    if data["main_engineer"]:
+        lines.append(
+            "- One agent wrote both the program and its acceptance tests, and no other agent reviewed the code. A "
+            "misunderstanding can be in both. The trial run, if there was one, was planned by another agent from the "
+            "request alone."
+        )
     lines.append("- Non-functional requirements are recorded but were not measured.")
     return "\n".join(lines) + "\n"

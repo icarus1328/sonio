@@ -10,16 +10,19 @@ _AC_NAME = re.compile(r"^test_ac_(\d+)(_|$)")
 
 
 _BATCH = 8
-_BATCH_FILE = re.compile(r"/test_criteria_(\d+)_to_(\d+)\.py$")
+_BATCH_FILE = re.compile(r"/(?:test_)?criteria_(\d+)_to_(\d+)\.[\w.]+$")
 
 
 def acceptance_batches(criteria: int) -> list[tuple[str, str]]:
-    """Titles and files of the tasks that write acceptance tests. An agent loses track of too many tests at once."""
+    """Titles and file names, without what the language adds, of the tasks that write acceptance tests.
+
+    An agent loses track of too many tests at once.
+    """
     if criteria <= _BATCH + 2:
-        return [("Write and run acceptance tests", "test_acceptance.py")]
+        return [("Write and run acceptance tests", "acceptance")]
     starts = range(1, criteria + 1, _BATCH)
     ranges = [(first, min(first + _BATCH - 1, criteria)) for first in starts]
-    return [(f"Acceptance tests for criteria {a} to {b}", f"test_criteria_{a}_to_{b}.py") for a, b in ranges]
+    return [(f"Acceptance tests for criteria {a} to {b}", f"criteria_{a}_to_{b}") for a, b in ranges]
 
 
 def batch_of(path: str, criteria: set[int]) -> set[int]:

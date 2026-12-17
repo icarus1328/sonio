@@ -45,12 +45,15 @@ class Settings(BaseSettings):
     max_active_workflows: int = Field(2, ge=1, le=16)
     # A design with at most this many modules gets one task for each, without asking a model for a plan.
     simple_plan_modules: int = Field(4, ge=0, le=14)
+    # Up to this size one main engineer writes, runs and fixes everything. Larger work is split among the team.
+    main_agent_modules: int = Field(8, ge=0, le=14)
     max_repair_attempts: int = Field(4, ge=0, le=20)
     agent_max_steps: int = Field(24, ge=2, le=200)
     auto_resume: bool = True
 
     command_timeout_s: float = 180
     command_memory_mb: int = 2048
+    install_timeout_s: float = 900
     command_max_processes: int = 32
     command_max_output_bytes: int = 2_000_000
     allow_unisolated: bool = False

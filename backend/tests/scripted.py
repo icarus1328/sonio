@@ -52,7 +52,8 @@ class ScriptedProvider:
         key = title if title in self.answers else request.messages[0].content[:60]
         queue = next((v for k, v in self.answers.items() if k in key and v), None)
         if queue is None:
-            raise AssertionError(f"No scripted answer for {title or request.messages[0].content[:60]!r}")
+            who, last = title or request.messages[0].content[:60], request.messages[-1].content[-1500:]
+            raise AssertionError(f"No scripted answer for {who!r} after: {last}")
         answer = queue.pop(0)
         if callable(answer):
             answer = answer(request)

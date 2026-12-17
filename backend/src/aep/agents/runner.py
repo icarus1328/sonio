@@ -17,7 +17,7 @@ from aep.agents.skills import CAREFUL, Activity, Guide, guide_for, instructions_
 from aep.config import Settings
 from aep.database.models import AgentDefinition, AgentRun, ModelConfiguration, ToolCall, new_id, utcnow
 from aep.database.session import Database
-from aep.domain.errors import OperationCancelled
+from aep.domain.errors import ApprovalRequired, OperationCancelled
 from aep.model_runtime.gateway import ModelGateway, effort_after
 from aep.model_runtime.types import Cancelled, ChatResult, Message, ToolInvocation
 from aep.observability.events import EventLog, Scope
@@ -143,7 +143,8 @@ class AgentSession:
                     duration_ms=int((time.monotonic() - started) * 1000),
                 )
             )
-        target = f" {call.arguments['path']}" if isinstance(call.arguments.get("path"), str) else ""
+        shown = call.arguments.get("path") or call.arguments.get("command")
+        target = f" {shown}" if isinstance(shown, str) else ""
         self._runner.events.emit(
             "agent.tool",
             f"{self.definition.title}: {call.name}{target}"[:300] + ("" if outcome.ok else " (rejected)"),
@@ -208,6 +209,9 @@ class AgentRunner:
             yield session
         except OperationCancelled:
             self._finish(session, "CANCELLED", None)
+            raise
+        except ApprovalRequired as exc:
+            self._finish(session, "INTERRUPTED", f"Waiting for approval: {exc}"[:2000])
             raise
         except Exception as exc:
             self._finish(session, "FAILED", f"{type(exc).__name__}: {exc}"[:2000])

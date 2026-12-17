@@ -18,6 +18,7 @@ class Activity(StrEnum):
     DESIGN = "design"
     PLAN = "plan"
     IMPLEMENT = "implement"
+    BUILD = "build"  # everything at once, by the main engineer
     ACCEPTANCE = "acceptance"
     DIAGNOSE = "diagnose"
     REPAIR = "repair"
@@ -29,7 +30,7 @@ class Activity(StrEnum):
 
 # Everything after these steps builds on them, so they get the higher reasoning level of a model. Writing code and tests
 # does not: it takes many calls, and running the result shows mistakes anyway.
-CAREFUL = frozenset(Activity) - {Activity.IMPLEMENT, Activity.ACCEPTANCE}
+CAREFUL = frozenset(Activity) - {Activity.IMPLEMENT, Activity.BUILD, Activity.ACCEPTANCE}
 
 
 @dataclass(frozen=True)
@@ -98,6 +99,20 @@ Work in this one round, not in one round for each behaviour, because your steps 
 Existing code stays. Keep every function and class that your task does not ask you to take out.
 """,
     ),
+    Activity.BUILD: Guide(
+        "verification-before-completion",
+        ("main_engineer",),
+        """\
+Evidence before claims:
+- "It should work" is not a result. Before you say that something works, run it in this session and read the output.
+- Work in small rounds: write a part, run it, look at it. Find mistakes while there is little that can cause them.
+- When something fails, read the whole message first. Say what you think the cause is, and check that with one small
+  script before you change anything. If two changes did not help, your idea of the cause is wrong: look again.
+- For each test, know which mistake in the code would make it fail. A test that no mistake can break is worthless.
+- Before you finish: the last test run came after your last change, it passed, and you have seen the program do what the
+  request asks for, also with wrong input.
+""",
+    ),
     Activity.ACCEPTANCE: Guide(
         "test-driven-development",
         ("qa_engineer",),
@@ -121,7 +136,7 @@ Rules for tests that prove something:
 Find the cause before you think about a fix:
 1. Read the complete error, with its file names and line numbers. It often names the cause.
 2. State one hypothesis in the form "X is the cause because Y".
-3. Test it with one run_python script that calls the project's code with the failing input and prints the values at each
+3. Test it with one script in run_script that calls the project's code with the failing input and prints the values at each
    step. Look for a fact that would disprove the hypothesis.
 4. If a value is wrong, trace it back to the place where it is wrong for the first time. That place is the cause. The
    line that fails is often only where it shows.
@@ -150,10 +165,10 @@ If you are not certain, give the most probable cause and say which fact is missi
     ),
     Activity.ADDRESS_REVIEW: Guide(
         "receiving-code-review",
-        ("backend_engineer",),
+        ("backend_engineer", "main_engineer"),
         """\
 The reviewer can be wrong. Check each finding before you change anything:
-1. Read the code that the finding names, and reproduce the claimed problem with run_python.
+1. Read the code that the finding names, and reproduce the claimed problem with run_script.
 2. If it is real, make the smallest change that fixes it. Deal with findings one at a time, the most serious first.
 3. If you cannot reproduce it, or the specification contradicts it, leave that code as it is.
 4. Keep every public function and its signature. Search for callers before you change behaviour.

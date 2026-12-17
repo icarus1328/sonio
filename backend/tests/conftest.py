@@ -12,6 +12,7 @@ from sqlalchemy import text
 from aep.config import Settings, get_settings
 from aep.database.session import Database
 from aep.execution.broker import ExecutionBroker
+from aep.git_integration.github import GitHubConnection
 from aep.observability.events import EventLog
 from aep.project_management.projects import ProjectService
 
@@ -73,4 +74,4 @@ def broker(settings: Settings, db: Database, events: EventLog) -> ExecutionBroke
 
 @pytest.fixture
 def projects(settings: Settings, db: Database, events: EventLog, broker: ExecutionBroker) -> ProjectService:
-    return ProjectService(settings, db, events, broker)
+    return ProjectService(settings, db, events, broker, GitHubConnection(settings.secrets_dir))

@@ -1,6 +1,6 @@
 # Implementation status
 
-Last updated 2026-12-16. Read this first when you continue the work. Update it at the end of every session.
+Last updated 2026-12-17. Read this first when you continue the work. Update it at the end of every session.
 
 ## What works
 
@@ -8,8 +8,13 @@ Last updated 2026-12-16. Read this first when you continue the work. Update it a
 |---|---|---|
 | Setup and start on Windows without Docker | Works from a clean copy, also in a folder with spaces | Run by hand |
 | New project from a request to a verified result | Works for small Python modules | Real run, `qwen2.5:14b`: 6 of 6 criteria |
+| JavaScript and TypeScript, besides Python | Works for a small command line program. Each language is described by a file in `shared/languages` | Tests; real run in TypeScript with `gpt-oss:20b`: 14 of 14 criteria. No web interface or existing JavaScript repository has been built for real yet |
+| Agents run commands: `run_command` and `run_script` | Works. No shell, only the programs of the project's languages, in a temporary copy | Tests and real runs |
+| Small work is done by one main engineer, larger work by the team | Works, up to 8 modules (`AEP_MAIN_AGENT_MODULES`). The whole team can be chosen for each project | Tests and a real run |
+| Delete a project, with its folder and history | Works. Refused while work is running | Tests, browser test, real projects |
+| Connect a GitHub account on the Protocols screen | Finds the accounts that are signed in on this computer. **Signing in, private repositories and the list of repositories were only simulated** | Tests |
 | Change in an existing Git repository | Works for a small change; the source folder stays untouched | Real run, `qwen2.5:14b`: 5 of 5 criteria |
-| A project from several GitHub repositories or local folders | Works; repositories without Python are read-only | Tests; real run with `gpt-oss:20b` on `hukkin/tomli` and `octocat/Hello-World`: verified in 9 minutes, 35 of 36 tests passed, 1 skipped by tomli itself. Not tried with a private repository |
+| A project from several GitHub repositories or local folders | Works; repositories in other languages are read-only | Tests; real run with `gpt-oss:20b` on `hukkin/tomli` and `octocat/Hello-World`: verified in 9 minutes, 35 of 36 tests passed, 1 skipped by tomli itself. Not tried with a private repository |
 | Continue after the backend is killed | Works | Test, and by hand during a repair |
 | Pause, resume, cancel, plan approval, package approval | Works | Tests |
 | Diagnosis and repair with a limit | Works | Tests and real runs |
@@ -37,19 +42,17 @@ Last updated 2026-12-16. Read this first when you continue the work. Update it a
 | Task store with SQLite (medium) | `qwen3.8:27b` without skills | Verified, 9 of 9, no repair, 15 minutes. Checked by hand |
 | Expense tracker, command line (larger) | `qwen3.8:27b` with skills | **Wrongly called verified** after 35 minutes. The specification contained one of five features. The completeness check was added because of this |
 | Expense tracker, command line (larger) | `gpt-oss:20b` without skills | Partially verified after 35 minutes, 4 repairs. All 21 criteria passed and 33 of 34 tests, but **the program does not start** with `python -m`: the call of `main` is missing. Called directly, it passes 25 of 26 independent checks; `OVER BUDGET` is missing with `--month` |
+| Shopping list in TypeScript, command line (small) | `gpt-oss:20b`, main engineer | Verified, 14 of 14, after 2 repairs and 2 corrections that came from using the program. Four earlier attempts were stopped or failed and showed faults in the platform, since fixed. Read by hand: it only accepts `--file` after the command, which the request did not settle |
 
 **Conclusion:** `qwen3.8:27b` handles medium requests that the smaller models could not. It is slow on a 16 GB GPU, because half of it runs on the CPU: about 95% of the time is waiting for the model.
 
 ## Not yet confirmed by a real build
 
 - The completeness check with `qwen3.8:27b`. It worked in a build with `gpt-oss:20b`: all five features were specified.
-- The check that a finished program starts.
 
 ## Tests
 
-Last complete run, 2026-12-16, all passing: 313 backend tests, 19 component tests, 4 browser tests. Lint, types and the production build were clean.
-
-Cloud models and the model library were added after it. Their own tests pass, and so do all 21 component tests and the 6 browser tests. The complete backend suite has not finished on this version.
+Last complete backend run, 2026-12-17: 446 tests, all passing. After it the workflow, the agents' tools and deletion were changed again. The tests of those parts (206) pass on the final version, the others were not repeated. All 24 component tests and the 6 browser tests pass. Lint and types are clean, and the production build works.
 
 Least covered: the benchmark runner (39%, exercised by real benchmarks instead), the workflow and event routes of the API (44% and 50%, exercised by the browser tests), and the llama.cpp client (70%).
 
@@ -57,7 +60,8 @@ Run them with `scripts\test.ps1 -Live -E2E`.
 
 ## Known defects and limits
 
-- Only Python is written and tested. A repository without Python can be part of a project with several repositories, but only to be read.
+- Python, JavaScript and TypeScript are written and tested. A repository in another language can be part of a project with several repositories, but only to be read. Other languages need a profile and usually some code that reads their test reports.
+- Generated code can reach the Windows Credential Manager, where Git keeps its GitHub sign-in. Only a stronger isolation (AppContainer, phase 6) prevents that. See [SECURITY.md](SECURITY.md).
 - In a project with several repositories, pytest settings of the single repositories are not used, and they all share one environment.
 - Files kept in Git LFS are not downloaded; their small placeholders are copied.
 - An import cannot be cancelled and shows no progress. It ends after 30 minutes for each repository.
@@ -76,7 +80,7 @@ Run them with `scripts\test.ps1 -Live -E2E`.
 - Cloud and local models wait in the same queue, although they do not use the same hardware.
 - llama.cpp is tested with simulated answers only.
 - The benchmark has ten cases and no long-running task. One run is a rough indication.
-- Acceptance tests called the functions of a command line program instead of starting it. Since then engineers and QA are told to start it, and a program without a start is sent back. No build has run with this yet.
+- Acceptance tests called the functions of a command line program instead of starting it. Since then engineers and QA are told to start it, and a program without a start is sent back. The TypeScript build above did this.
 - A very large project makes every command slower, because it is copied each time: about 20 seconds at 20,000 files.
 - A planning case of the benchmark can fail because of a length limit that the model is not told.
 
@@ -86,5 +90,6 @@ Parallel work in worktrees, symbol graph, engineering memory, impact analysis, A
 
 ## Continue here
 
-1. Reduce the time per build further: fewer model calls for small projects.
-2. Continue with phase 4 of the roadmap.
+1. Stronger isolation with AppContainer (phase 6), before more languages whose installers run their own scripts.
+2. Try a web interface and an existing JavaScript repository with a real model.
+3. Add the next language as a profile in `shared/languages`.

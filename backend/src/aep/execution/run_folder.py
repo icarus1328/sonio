@@ -5,11 +5,12 @@ including its own source and the tests, happens to a copy that is thrown away af
 repository.
 """
 
+import _winapi
 import logging
 import os
 import shutil
 import stat
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -36,7 +37,8 @@ class RunFolder:
         self.files.mkdir()
         with ThreadPoolExecutor(8, "copy") as pool:
             jobs = []
-            for source, relative in _entries(workspace):
+            packages: list[str] = []
+            for source, relative in _entries(workspace, packages):
                 if cancelled():
                     pool.shutdown(cancel_futures=True)
                     raise OperationCancelled("The command was stopped because the run was cancelled.")
@@ -47,13 +49,34 @@ class RunFolder:
                     jobs.append(pool.submit(shutil.copyfile, source.path, target))
             for job in jobs:
                 job.result()
+        for relative in packages:
+            _link_packages((workspace / relative).resolve(), self.files / relative)
 
-    def fill_with(self, files: dict[str, Path]) -> None:
+    def fill_with(self, files: Mapping[str, Path | bytes]) -> None:
         """Only these files, under the given names."""
         (self.home / "tmp").mkdir(parents=True)
         self.files.mkdir()
         for name, source in files.items():
-            shutil.copyfile(source, self.files / name)
+            if isinstance(source, bytes):
+                (self.files / name).write_bytes(source)
+            else:
+                shutil.copyfile(source, self.files / name)
+
+    def take(self, folder: str, target: Path) -> None:
+        """Copy a folder that the code made to a new place. Copies get the permissions of that place, and links stay."""
+        root = f"\\\\?\\{os.path.abspath(self.files / folder)}"
+        to = f"\\\\?\\{os.path.abspath(target)}"
+        with ThreadPoolExecutor(16, "take") as pool:
+            jobs = []
+            for path, folders, names in os.walk(root, followlinks=False):
+                here = to + path[len(root) :]
+                os.makedirs(here)
+                folders[:] = [f for f in folders if not _is_link(os.path.join(path, f))]
+                for name in names:
+                    if not _is_link(os.path.join(path, name)):
+                        jobs.append(pool.submit(shutil.copyfile, os.path.join(path, name), os.path.join(here, name)))
+            for job in jobs:
+                job.result()
 
     def collect(self, paths: Sequence[str]) -> dict[str, bytes]:
         """Files that the code left behind. They are untrusted."""
@@ -72,14 +95,41 @@ class RunFolder:
         remove_tree(self.root)
 
 
-def _entries(workspace: Path) -> Iterator[tuple[os.DirEntry[str], str]]:
-    """Files and folders to copy, each folder before its content. Links are left out, because they can lead anywhere."""
+def _is_link(path: str) -> bool:
+    return os.path.islink(path) or os.path.isjunction(path)
+
+
+def _link_packages(installed: Path, target: Path) -> None:
+    """Link every installed package into a folder of its own, where tools can also put their temporary files.
+
+    Packages can be tens of thousands of files. The code can read them through the links, and Windows does not let it
+    write to where they really are.
+    """
+    target.mkdir()
+    for entry in os.scandir(installed):
+        if not entry.is_dir() or _is_link(entry.path) or (entry.name.startswith(".") and entry.name != ".bin"):
+            continue
+        if entry.name.startswith("@"):
+            _link_packages(Path(entry.path), target / entry.name)
+        else:
+            _winapi.CreateJunction(entry.path, str(target / entry.name))
+
+
+def _entries(workspace: Path, packages: list[str]) -> Iterator[tuple[os.DirEntry[str], str]]:
+    """Files and folders to copy, each folder before its content. Links are left out, because they can lead anywhere.
+
+    Folders with installed npm packages are added to `packages` instead.
+    """
     pending = [(str(workspace), "")]
     while pending:
         folder, prefix = pending.pop()
         with os.scandir(folder) as entries:
             for entry in entries:
-                if entry.name.lower() in _SKIPPED or entry.is_symlink() or entry.is_junction():
+                if entry.is_symlink() or entry.is_junction():
+                    continue
+                if entry.name.lower() == "node_modules" and entry.is_dir():
+                    packages.append(prefix + entry.name)
+                if entry.name.lower() in _SKIPPED:
                     continue
                 yield entry, prefix + entry.name
                 if entry.is_dir():

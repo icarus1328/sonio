@@ -10,7 +10,7 @@ from fastapi.responses import JSONResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from aep import __version__
-from aep.api import events, models, projects, requirements, system, workflows
+from aep.api import events, github, models, projects, requirements, system, workflows
 from aep.application.container import Container
 from aep.config import Settings, get_settings
 from aep.domain.errors import AepError
@@ -54,6 +54,6 @@ def create_app(settings: Settings | None = None, container: Container | None = N
     async def handle_error(_: Request, exc: AepError) -> JSONResponse:
         return JSONResponse({"error": {"code": exc.code, "message": exc.message}}, exc.http_status)
 
-    for module in (system, projects, workflows, models, requirements, events):
+    for module in (system, projects, workflows, models, requirements, github, events):
         app.include_router(module.router, prefix="/api")
     return app

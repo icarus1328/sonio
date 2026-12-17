@@ -24,11 +24,15 @@ export interface Project {
   origin: "new" | "imported";
   base_branch: string;
   toolchain: string | null;
-  sources: { location: string; folder: string; branch: string; commit: string; python: boolean }[];
-  settings: { require_plan_approval?: boolean; one_agent?: boolean };
+  sources: { location: string; folder: string; branch: string; commit: string; languages?: string[]; python?: boolean }[];
+  settings: { require_plan_approval?: boolean; team?: boolean };
   created_at: string;
   latest_workflow?: WorkflowSummary | null;
 }
+export interface GitHubStatus {
+  available: boolean; accounts: string[]; account: string | null; signing_in: boolean; error: string | null;
+}
+export interface GitHubRepository { name: string; url: string; private: boolean }
 export interface Decision {
   id: string; number: number; title: string; context: string; decision: string;
   alternatives: string[]; consequences: string; status: string;

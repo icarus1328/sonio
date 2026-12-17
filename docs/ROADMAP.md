@@ -7,7 +7,7 @@ Phases follow the project brief. The current state is in [IMPLEMENTATION_STATUS.
 | 0 | Inspection, architecture, decisions | Done |
 | 1 | Backend, database, project management, interface, live events | Done |
 | 2 | Local model runtime, scheduler, benchmark | Done, except that llama.cpp is not tested against a real server |
-| 3 | One complete autonomous workflow | Done for Python |
+| 3 | One complete autonomous workflow | Done for Python, JavaScript and TypeScript |
 | 4 | Multi-agent orchestration | Partly: roles, dependencies, ownership, review. Next: parallel work |
 | 5 | Project intelligence and memory | Not started |
 | 6 | Execution security | Partly: restricted token, temporary copies and limits. Next: AppContainer |
@@ -23,6 +23,6 @@ Phases follow the project brief. The current state is in [IMPLEMENTATION_STATUS.
    *Done when* a test shows that project code can neither open a file in the user's profile nor connect to the internet.
 4. **Phase 5.** Symbol and dependency graph with Tree-sitter, search, impact analysis before a change, and memory of decisions and past failures, separate for each project.
    *Done when* the platform names the tests and modules affected by a change before making it, and a recorded failure prevents its repetition.
-5. **TypeScript projects**: toolchain, Playwright acceptance tests.
+5. **More languages**: Go, Java and C# with the same command tool, and tests of web pages in a real browser.
 6. **Phase 7.** Agent control room, project health, replay of a run, maintenance mode.
 7. **Phase 8.** Load and recovery tests, backup and restore, accessibility audit, upgrade path, installer.

@@ -5,6 +5,7 @@ from typing import Any
 
 from sqlalchemy import select
 
+from aep.agents.roles import MAIN_ENGINEER
 from aep.agents.runner import AgentSession
 from aep.agents.schemas import ReviewFinding, ReviewFollowUp, ReviewReport, normalise_path
 from aep.agents.skills import Activity
@@ -29,9 +30,6 @@ from aep.orchestration.report import render_report
 from aep.orchestration.services import Services, State
 from aep.orchestration.trial import open_defects, summary
 from aep.orchestration.verification import Check, criterion_verdict, overall_verdict
-from aep.security.static_scan import scan_python
-from aep.testing.acceptance import inspect_acceptance_tests
-from aep.testing.programs import find_programs
 
 BLOCKING = ("high", "critical")
 _FINDING_FIELDS = ("source", "severity", "path", "line", "message", "status", "resolution")
@@ -44,8 +42,9 @@ class DeliveryNodes:
         self._engineering = engineering
 
     def _changed_product(self, ctx: RunContext) -> list[str]:
+        product = set(ctx.product_files())
         changed = [str(f["path"]) for f in ctx.repo.changed_files(ctx.workflow.base_commit or "HEAD")]
-        return [f for f in changed if f in set(ctx.product_files()) and f.endswith(".py")]
+        return [f for f in changed if f in product and ctx.toolchain.is_source(f)]
 
     def review(self, state: State) -> State:
         ctx = self._s.context(state)
@@ -53,7 +52,10 @@ class DeliveryNodes:
         with self._s.db.session() as s:
             if not changed or s.scalar(select(Finding.id).where(Finding.workflow_id == ctx.workflow.id).limit(1)):
                 return {}
-        findings = [Finding(source="static_scan", **f.__dict__) for f in scan_python(ctx.workspace, changed)]
+        findings = [Finding(source="static_scan", **f.__dict__) for f in ctx.toolchain.scan(ctx.workspace, changed)]
+        if self._s.engineer(ctx) == MAIN_ENGINEER:  # small enough to be judged by using it
+            self._record_findings(ctx, findings)
+            return {}
         with self._s.agents.session(
             "code_reviewer", Activity.REVIEW, "Review the change", ctx.scope(), ctx.cancelled
         ) as agent:
@@ -106,8 +108,9 @@ class DeliveryNodes:
         listed = "\n".join(f"{n}. {f.path}:{f.line or '?'} {f.message}" for n, f in enumerate(findings, 1))
         paths = list(dict.fromkeys(f.path for f in findings if f.path))
         activity, purpose = Activity.ADDRESS_REVIEW, _REVIEW_COMMIT
-        with self._s.agents.session("backend_engineer", activity, purpose, ctx.scope(), ctx.cancelled) as agent:
-            toolbox = self._engineering.toolbox(ctx, agent, [*paths, "tests/unit/**"], None)
+        role = self._s.engineer(ctx)
+        with self._s.agents.session(role, activity, purpose, ctx.scope(), ctx.cancelled) as agent:
+            toolbox = self._engineering.toolbox(ctx, agent, [*paths, *ctx.unit_tests], None)
             specification = self._s.specification(ctx)
             files = render_files(ctx.workspace, [*paths, *ctx.product_files()], agent.context_chars // 2)
             agent.summary = self._engineering.attempt(
@@ -157,7 +160,7 @@ class DeliveryNodes:
         with self._s.db.session() as s:
             mine = (Finding.workflow_id == ctx.workflow.id) & (Finding.source == "static_scan")
             known = {(f.path, f.message) for f in s.scalars(select(Finding).where(mine, Finding.status == "open"))}
-        results = scan_python(ctx.workspace, self._changed_product(ctx))
+        results = ctx.toolchain.scan(ctx.workspace, self._changed_product(ctx))
         now = {(f.path, f.message) for f in results}
         for finding in scanned:
             if (finding.path, finding.message) not in now:
@@ -225,8 +228,8 @@ class DeliveryNodes:
         build = self._s.verifier.build(ctx)
         outcome = self._s.verifier.tests(ctx, "final", None, known_failures(self._s, ctx.workflow.id), commit)
         numbers = {c.number for c in self._s.requirements(ctx)[1]}
-        programs = find_programs(ctx.workspace, ctx.product_files())
-        inspection = inspect_acceptance_tests(ctx.workspace, ctx.acceptance_dir, numbers, programs)
+        programs = list(ctx.programs())
+        inspection = ctx.main_language.inspect_tests(ctx.workspace, ctx.acceptance_dir, numbers, programs, None)
         starts = [self._s.verifier.starts(ctx, p) for p in programs]
         trial = ctx.workflow.trial
         defects = open_defects(trial)
@@ -315,4 +318,6 @@ class DeliveryNodes:
                 ],
                 "files": ctx.repo.changed_files(ctx.workflow.base_commit or "HEAD"),
                 "isolation": isolation,
+                "language": ctx.toolchain.title,
+                "main_engineer": any(t.role == MAIN_ENGINEER for t in rows(Task, Task.number)),
             }

@@ -1,28 +1,28 @@
 """Engineering nodes: implementing tasks, verifying them, and repairing failures."""
 
-import re
+import posixpath
+from collections.abc import Sequence
+from functools import partial
 
 from sqlalchemy import select
 
 from aep.agents.loop import AgentStalledError
+from aep.agents.roles import MAIN_ENGINEER
 from aep.agents.runner import AgentSession
 from aep.agents.schemas import Diagnosis, normalise_path
 from aep.agents.skills import Activity
 from aep.database.models import AgentRun, ChangeSet, Evidence, Task
-from aep.domain.errors import DegenerateOutputError
+from aep.domain.errors import AepError, DegenerateOutputError, PolicyViolationError
 from aep.domain.states import TaskState
 from aep.model_runtime.gateway import warmer
-from aep.orchestration.context import RunContext, files_in_output, render_files
+from aep.orchestration.context import RunContext, files_in_output, is_test, render_files
 from aep.orchestration.planning import known_failures
-from aep.orchestration.quality import careless_edits, unused_offers
 from aep.orchestration.services import Services, State
 from aep.orchestration.verification import Check, TestOutcome, describe_failure
-from aep.testing.acceptance import batch_of, inspect_acceptance_tests
-from aep.testing.programs import find_programs
-from aep.testing.toolchains import normalise
+from aep.testing.acceptance import batch_of
+from aep.testing.profile import Toolchain
+from aep.tools.commands import parse_command, requested_packages
 from aep.tools.toolbox import Actions, Permissions, Toolbox, ToolResult
-
-_IMPORT_TO_PACKAGE = {"yaml": "pyyaml", "dateutil": "python-dateutil", "multipart": "python-multipart"}
 
 
 class EngineeringNodes:
@@ -42,6 +42,8 @@ class EngineeringNodes:
         ctx = self._s.context(state)
         task = self._begin(state)
         activity = Activity.ACCEPTANCE if task.kind == "acceptance_tests" else Activity.IMPLEMENT
+        if task.role == MAIN_ENGINEER:
+            activity = Activity.BUILD
         with self._s.agents.session(task.role, activity, task.title, ctx.scope(task.id), ctx.cancelled) as agent:
             prompt = self._task_prompt(ctx, task, agent.context_chars)
             agent.summary = self._work(ctx, task, agent, prompt, self._writable(ctx, task))
@@ -85,7 +87,7 @@ class EngineeringNodes:
         def run_tests() -> ToolResult:
             build = self._s.verifier.build(ctx, task_id)
             if build.status != "passed":
-                return ToolResult(False, f"The project does not compile:\n{build.detail}")
+                return ToolResult(False, f"The project does not build. {build.detail}")
             outcome = self._s.verifier.tests(ctx, "agent", task_id, known_failures(self._s, ctx.workflow.id))
             return ToolResult(outcome.check.status != "failed", f"{outcome.check.detail}\n\n{outcome.output[-5000:]}")
 
@@ -94,19 +96,67 @@ class EngineeringNodes:
 
         def check_quality() -> str | None:
             problems = []
-            for path in (p for p in writable if p.endswith(".py") and not p.startswith("tests/")):
+            for path in (p for p in writable if ctx.toolchain.is_source(p) and not is_test(p)):
                 file = ctx.workspace / path
                 if file.is_file():
                     after = file.read_text("utf-8", errors="replace")
-                    problems += [f"{path}: {p}" for p in careless_edits(path, ctx.repo.committed_text(path), after)]
+                    problems += [
+                        f"{path}: {p}" for p in ctx.toolchain.careless_edits(path, ctx.repo.committed_text(path), after)
+                    ]
             problems += self._unused(ctx, task)
             return "; ".join(problems) or None
 
         def run_script(name: str) -> ToolResult:
             return self._s.verifier.script(ctx, name, task_id)
 
-        permissions = Permissions(frozenset(agent.definition.tools), tuple(writable))
-        return Toolbox(ctx.workspace, permissions, Actions(run_tests, run_script, check_finish, check_quality))
+        def run_command(command: str, folder: str) -> ToolResult:
+            argv = parse_command(command)
+            packages = requested_packages(argv)
+            if packages is None:
+                return self._s.verifier.command(ctx, argv, folder, task_id)
+            if not writable:
+                raise PolicyViolationError("You investigate and cannot install anything. Report that it is missing.")
+            return self._install(ctx, packages, "node" if argv[0] in ("npm", "pnpm", "yarn") else "python")
+
+        actions = Actions(
+            run_tests,
+            run_script,
+            check_finish,
+            check_quality,
+            run_command=run_command,
+            syntax_problem=ctx.toolchain.syntax_problem,
+            is_new=lambda path: ctx.repo.committed_text(path) is None,
+            scratch=f"{ctx.test_root}{ctx.main_language.profile.scratch}",
+        )
+        return Toolbox(ctx.workspace, Permissions(frozenset(agent.definition.tools), tuple(writable)), actions)
+
+    def _install(self, ctx: RunContext, packages: list[str], engine: str) -> ToolResult:
+        """Install packages that an agent asks for. What is not approved yet, the developer decides."""
+        language = next((t for t in ctx.toolchain.languages if t.profile.engine == engine), None)
+        if language is None:
+            return ToolResult(False, f"This project is written in {ctx.toolchain.title}.")
+        declared = {language.package_name(p) for p in language.declared_packages(ctx.workspace)}
+        new = [p for p in language.needed(packages) if language.package_name(p) not in declared]
+        if not new:
+            return ToolResult(True, "Nothing to do: everything is already installed or part of the language.")
+        for package in ctx.toolchain.unapproved({language.profile.name: new}):
+            if refusal := self._s.extra_package(ctx, package):
+                return ToolResult(False, refusal)
+        try:
+            self._install_now(ctx, language, new)
+        except AepError as exc:
+            if exc.code not in ("toolchain_error", "install_failed", "invalid_input"):
+                raise
+            return ToolResult(False, exc.message)
+        return ToolResult(True, f"Installed {', '.join(new)}.")
+
+    def _install_now(self, ctx: RunContext, language: Toolchain, packages: list[str]) -> None:
+        # Everything together, so that versions fit to each other.
+        wanted = [*language.declared_packages(ctx.workspace), *packages]
+        language.install(ctx.workspace, wanted, partial(self._s.broker.install, cancelled=ctx.cancelled))
+        language.declare(ctx.workspace, packages)
+        self._s.broker.prepare_workspace(ctx.workspace)
+        self._s.events.emit("environment.package", f"Installed {', '.join(packages)}"[:500], ctx.scope())
 
     def _unused(self, ctx: RunContext, task: Task | None) -> list[str]:
         """Handovers that went wrong. Judged by whoever writes the last part, when everything exists."""
@@ -116,11 +166,11 @@ class EngineeringNodes:
             others = select(Task).where(Task.workflow_id == ctx.workflow.id, Task.kind == "implementation")
             if any(t.id != task.id and t.state != TaskState.COMPLETED for t in s.scalars(others)):
                 return []
-        files = [f for f in ctx.product_files() if f.endswith(".py")]
-        if not find_programs(ctx.workspace, files):
-            return []  # a library is there to be used by others
+        files = [f for f in ctx.product_files() if ctx.toolchain.is_source(f)]
+        if ctx.project.origin != "new":
+            return []  # much in existing code is there for others
         texts = {f: (ctx.workspace / f).read_text("utf-8", errors="replace") for f in files}
-        if not (unused := unused_offers(texts)):
+        if not (unused := ctx.toolchain.unused_offers(ctx.workspace, texts)):
             return []
         question = "but nothing in the program uses it. Is a call missing? If it is not needed, say so and finish again"
         return [f"{', '.join(unused[:8])}, {question}"]
@@ -144,22 +194,58 @@ class EngineeringNodes:
         return f"Already finished by other engineers:\n{listed}\n\n" if listed else ""
 
     @staticmethod
-    def _unit_test_path(task: Task) -> str:
-        stem = re.sub(r"\W+", "_", task.owned_paths[0].rsplit("/", 1)[-1].removesuffix(".py")).strip("_")
-        return f"tests/unit/test_{task.workflow_id[:8]}_{task.number}_{stem}.py"
+    def _test_hints(ctx: RunContext, test: str, sources: Sequence[str] = ()) -> str:
+        """What a test needs to reach the code. Models often get relative paths wrong, and then try to change others."""
+        hints = ""
+        source = next((p for p in sources or ctx.designed if ctx.toolchain.is_source(p) and not is_test(p)), None)
+        if source and not test.endswith(".py") and not source.endswith(".py"):
+            path = posixpath.relpath(source, posixpath.dirname(test))
+            hints += (
+                f'\nIn this test file, {source} is imported like this: from "{path}"\n'
+                f"To start it as a process, name it as {source}: tests run in the project root.\n"
+            )
+        if not sources and (programs := list(ctx.programs())):
+            hints += (
+                f"The program exists already and is started with `{programs[0]}`. Every test has to start it as a "
+                "process and look at its output and exit code. Do not import its functions.\n"
+            )
+        return hints
+
+    @staticmethod
+    def _tested_files(ctx: RunContext, task: Task) -> list[str]:
+        """The files of a task that need unit tests. The main engineer writes acceptance tests instead."""
+        if task.kind == "acceptance_tests" or task.role == MAIN_ENGINEER:
+            return []
+        return [p for p in task.owned_paths if (t := ctx.toolchain.of(p)) and t.needs_unit_test(p)]
+
+    @staticmethod
+    def _unit_test_path(ctx: RunContext, task: Task) -> str:
+        source = next((p for p in task.owned_paths if ctx.toolchain.is_source(p)), task.owned_paths[0])
+        language = ctx.toolchain.of(source) or ctx.main_language
+        return language.unit_test(ctx.workspace, source, f"{task.workflow_id[:8]}_{task.number}")
 
     def _writable(self, ctx: RunContext, task: Task) -> list[str]:
         if task.kind == "acceptance_tests":
             return [*task.owned_paths, f"{ctx.acceptance_dir}/**"]
-        packages = {f"{p.rsplit('/', 1)[0]}/__init__.py" for p in task.owned_paths if "/" in p}
-        return [*task.owned_paths, self._unit_test_path(task), *sorted(packages)]
+        folders = {p.rsplit("/", 1)[0] for p in task.owned_paths if p.endswith(".py") and "/" in p and not is_test(p)}
+        packages = sorted(f"{f}/__init__.py" for f in folders)
+        if task.role == MAIN_ENGINEER:
+            return [*task.owned_paths, f"{ctx.acceptance_dir}/**", *ctx.unit_tests, *packages]
+        return [*task.owned_paths, self._unit_test_path(ctx, task), *packages]
 
     def _task_prompt(self, ctx: RunContext, task: Task, budget: int) -> str:
         _, criteria = self._s.requirements(ctx)
         specification = self._s.specification(ctx)
         architecture = self._s.render_architecture(ctx)
         installed = ", ".join(ctx.toolchain.declared_packages(ctx.workspace)) or "none"
-        head = f"Specification:\n{specification}\n\nArchitecture:\n{architecture}\n\nInstalled packages: {installed}\n"
+        part = "tests" if task.kind == "acceptance_tests" else "engineer"
+        guide = ctx.toolchain.guide(ctx.workspace, part)
+        if task.role == MAIN_ENGINEER:
+            guide += f"\n\nFor the acceptance tests:\n{ctx.main_language.guide(ctx.workspace, 'tests')}"
+        head = (
+            f"Specification:\n{specification}\n\nArchitecture:\n{architecture}\n\n"
+            f"Installed packages: {installed}\n\nAbout the technology:\n{guide}\n"
+        )
         remaining = max(budget - len(head), 3000)
         if task.kind == "acceptance_tests":
             files = ctx.product_files()
@@ -168,15 +254,26 @@ class EngineeringNodes:
             return (
                 f"{head}\nSource files:\n{render_files(ctx.workspace, files, remaining)}\n\n"
                 f"Your task: write the acceptance tests in {task.owned_paths[0]}. Cover exactly these criteria, naming "
-                f"tests test_ac_<number>_<what_it_checks>. Other files test the others.\n{listed}"
+                f"tests {ctx.main_language.profile.criterion_test}. Other files test the others.\n{listed}"
+                f"{self._test_hints(ctx, task.owned_paths[0])}"
             )
         existing = [*task.owned_paths, *ctx.product_files()]
-        return (
+        text = (
             f"{head}\nExisting files:\n{render_files(ctx.workspace, existing, remaining)}\n\n"
             f"{self._notes(ctx, task)}Your task: {task.title}\n{task.description}\n\n"
             f"Files your task owns: {', '.join(task.owned_paths)}\n"
-            f"Unit test file: {self._unit_test_path(task)}\n"
         )
+        if task.role == MAIN_ENGINEER:
+            tests = ", ".join(p for p in task.owned_paths if is_test(p))
+            name = ctx.main_language.profile.criterion_test
+            text += f"Acceptance test file: {tests}\nIt needs at least one test for each criterion, named {name}.\n"
+            text += self._test_hints(ctx, next(p for p in task.owned_paths if is_test(p)))
+            if programs := [p for p in task.owned_paths if ctx.toolchain.is_source(p) and not is_test(p)]:
+                text += f"Own unit tests are optional, in {ctx.unit_tests[0]}. Start with {programs[0]}.\n"
+        elif self._tested_files(ctx, task):
+            text += f"Unit test file: {self._unit_test_path(ctx, task)}\n"
+            text += self._test_hints(ctx, self._unit_test_path(ctx, task), task.owned_paths)
+        return text
 
     # Verification
 
@@ -184,15 +281,15 @@ class EngineeringNodes:
         """What is missing from a task's output, judged from files alone."""
         missing = [p for p in task.owned_paths if not (ctx.workspace / p).is_file()]
         problems = [f"{p} does not exist" for p in missing]
-        if task.kind == "acceptance_tests":
-            if not missing:
-                file = task.owned_paths[0]
-                numbers = batch_of(file, {c.number for c in self._s.requirements(ctx)[1]})
-                programs = find_programs(ctx.workspace, ctx.product_files())
-                report = inspect_acceptance_tests(ctx.workspace, ctx.acceptance_dir, numbers, programs, file)
-                problems += report.problems
-        elif any(p.endswith(".py") and not p.endswith("__init__.py") for p in task.owned_paths):
-            test = self._unit_test_path(task)
+        criteria = {c.number for c in self._s.requirements(ctx)[1]}
+        for file in [p for p in task.owned_paths if p.startswith(f"{ctx.acceptance_dir}/") and p not in missing]:
+            # The main engineer may spread its tests over several files in that folder.
+            only = None if task.role == MAIN_ENGINEER else file
+            programs, numbers = list(ctx.programs()), batch_of(file, criteria)
+            report = ctx.main_language.inspect_tests(ctx.workspace, ctx.acceptance_dir, numbers, programs, only)
+            problems += report.problems
+        if self._tested_files(ctx, task):
+            test = self._unit_test_path(ctx, task)
             if not (ctx.workspace / test).is_file():
                 problems.append(f"the unit test file {test} does not exist")
         return problems
@@ -211,7 +308,9 @@ class EngineeringNodes:
             outcome = self._s.verifier.tests(ctx, "task", task.id, known_failures(self._s, ctx.workflow.id))
             checks.append(outcome.check)
             checks += self._start_checks(ctx, task)
-        passed = all(c.status == "passed" for c in checks)
+        # A file with only types, for example, can be finished before there is anything to test.
+        optional = task.kind != "acceptance_tests" and task.role != MAIN_ENGINEER and not self._tested_files(ctx, task)
+        passed = all(c.status == "passed" or (optional and c.status == "not_run") for c in checks)
         failure = None if passed else describe_failure(checks, outcome)
         if failure is None or task.attempts >= self._s.max_repair_attempts:
             self._record(ctx, task, checks, failure)
@@ -221,9 +320,8 @@ class EngineeringNodes:
 
     def _start_checks(self, ctx: RunContext, task: Task) -> list[Check]:
         """Start the programs that this task can be responsible for."""
-        files = {p.removesuffix(".py").removesuffix("/__main__").replace("/", ".") for p in task.owned_paths}
-        programs = find_programs(ctx.workspace, ctx.product_files())
-        mine = [p for p in programs if p in files or task.kind == "acceptance_tests"]
+        found = ctx.programs().items()
+        mine = [p for p, file in found if file in task.owned_paths or task.kind == "acceptance_tests"]
         return [self._s.verifier.starts(ctx, p, task.id) for p in mine]
 
     def _fail(self, task_id: str, failure: str) -> None:
@@ -294,6 +392,9 @@ class EngineeringNodes:
         if self._install_missing_package(ctx, failure):
             self._submit(task.id, "Installed a missing approved package.")
             return {}
+        if task.role == MAIN_ENGINEER:
+            self._continue(ctx, task, failure, attempt)
+            return {}
         diagnosis = self._diagnose(ctx, task, failure, [e for e in earlier if e])
         role, writable = self._repair_owner(ctx, task, diagnosis)
         # Repeating the same approach at the same temperature tends to repeat the same mistake.
@@ -315,14 +416,31 @@ class EngineeringNodes:
         self._submit(task.id, agent.summary)
         return {}
 
+    def _continue(self, ctx: RunContext, task: Task, failure: str, attempt: int) -> None:
+        """The main engineer knows the whole program and gets the failure directly, without a diagnosis by others."""
+        title = f"Repair: {task.title}"
+        with self._s.agents.session(task.role, Activity.REPAIR, title, ctx.scope(task.id), ctx.cancelled) as agent:
+            prompt = self._task_prompt(ctx, task, agent.context_chars - 6000)
+            tests = [p for p in task.owned_paths if is_test(p)]
+            prompt += (
+                f"\nYour tests so far:\n{render_files(ctx.workspace, tests, agent.context_chars // 4)}\n\n"
+                f"All of this was written already. A check failed:\n{failure[:6000]}\n\n"
+                "Find the cause first: run the failing part and look at real values. Then fix it. The acceptance "
+                "criteria decide what is correct. Change a test only if it contradicts its criterion, and never weaken "
+                "or remove one to make it pass. Run the tests, then finish."
+            )
+            # Repeating the same approach at the same temperature tends to repeat the same mistake.
+            agent.summary = self._work(ctx, task, agent, prompt, self._writable(ctx, task), 0.15 * (attempt - 1))
+        self._submit(task.id, agent.summary)
+
     def _diagnose(self, ctx: RunContext, task: Task, failure: str, earlier: list[str]) -> Diagnosis:
         purpose = f"Diagnose: {task.title}"
         with self._s.agents.session(
             "debugging_engineer", Activity.DIAGNOSE, purpose, ctx.scope(task.id), ctx.cancelled
         ) as agent:
             known = ctx.repo.tracked_files()
-            unit_test = self._unit_test_path(task)
-            paths = [*files_in_output(failure, known), *task.owned_paths, unit_test, *ctx.product_files()]
+            tests = [self._unit_test_path(ctx, task)] if self._tested_files(ctx, task) else []
+            paths = [*files_in_output(failure, known), *task.owned_paths, *tests, *ctx.product_files()]
             prompt = (
                 f"Specification:\n{self._s.specification(ctx)}\n\n"
                 f"Relevant files:\n{render_files(ctx.workspace, paths, agent.context_chars // 2)}\n\n"
@@ -358,25 +476,22 @@ class EngineeringNodes:
         """Who repairs, and what they may touch. Engineers never get write access to acceptance tests."""
         if diagnosis.fault == "acceptance_test":
             # A wrong expectation is often repeated in a unit test, which then has to change with it.
-            return "qa_engineer", [f"{ctx.acceptance_dir}/**", "tests/unit/**"]
+            return "qa_engineer", [f"{ctx.acceptance_dir}/**", *ctx.unit_tests]
         if task.kind == "acceptance_tests" and self._task_problems(ctx, task):
             return "qa_engineer", [f"{ctx.acceptance_dir}/**"]  # tests are missing: nothing else to repair yet
         role = task.role if task.kind == "implementation" else "backend_engineer"
         product = set(ctx.product_files())
-        named = [f for f in diagnosis.files if f in product and f.endswith(".py")]
+        named = [f for f in diagnosis.files if f in product and ctx.toolchain.is_source(f)]
         owned = task.owned_paths if task.kind == "implementation" else []
-        return role, list(dict.fromkeys([*owned, *named, "tests/unit/**"]))
+        return role, list(dict.fromkeys([*owned, *named, *ctx.unit_tests]))
 
     def _install_missing_package(self, ctx: RunContext, failure: str) -> bool:
-        match = re.search(r"No module named '([\w]+)", failure)
-        if not match or (ctx.workspace / match[1]).exists() or (ctx.workspace / f"{match[1]}.py").exists():
+        found = ctx.toolchain.missing_package(ctx.workspace, failure)
+        if not found:
             return False
-        package = _IMPORT_TO_PACKAGE.get(match[1], match[1].replace("_", "-"))
-        installed = {normalise(p) for p in ctx.toolchain.declared_packages(ctx.workspace)}
-        if ctx.toolchain.unapproved([package]) or normalise(package) in installed:
+        language, package = found
+        installed = {language.package_name(p) for p in language.declared_packages(ctx.workspace)}
+        if ctx.toolchain.unapproved({language.profile.name: [package]}) or language.package_name(package) in installed:
             return False
-        ctx.toolchain.install(ctx.workspace, [package])
-        ctx.toolchain.declare(ctx.workspace, [package])
-        self._s.broker.prepare_workspace(ctx.workspace)
-        self._s.events.emit("environment.package", f"Installed approved package {package}", ctx.scope())
+        self._install_now(ctx, language, [package])
         return True

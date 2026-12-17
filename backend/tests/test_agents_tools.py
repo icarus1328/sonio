@@ -10,6 +10,7 @@ from aep.agents.schemas import (
     RequestCoverage,
     check_product_path,
     execution_order,
+    main_plan,
     plan_for,
     split_request,
 )
@@ -107,6 +108,13 @@ def test_large_recent_writes_are_shortened_too():
 
 
 # Toolbox
+_NO_ACTIONS = {
+    "run_tests": lambda: ToolResult(True, ""),
+    "check_finish": lambda: None,
+    "check_quality": lambda: None,
+}
+
+
 @pytest.fixture
 def box(tmp_path):
     (tmp_path / "app").mkdir()
@@ -123,10 +131,37 @@ def box(tmp_path):
         return ToolResult(True, (tmp_path / name).read_text())
 
     def build(tools=tuple(SPECS), write=("app/a.py", "tests/unit/**"), run_tests=tests, problem=None, careless=None):
-        actions = Actions(run_tests, script, lambda: problem, lambda: careless)
+        actions = Actions(run_tests, script, lambda: problem, lambda: careless, is_new=lambda p: p != "app/a.py")
         return Toolbox(tmp_path, Permissions(frozenset(tools), write), actions)
 
     return build
+
+
+def test_only_new_files_of_the_task_can_be_deleted(box, tmp_path):
+    (tmp_path / "tests/unit").mkdir(parents=True)
+    (tmp_path / "tests/unit/test_x.py").write_text("")
+    b = box()
+    assert b.execute("delete_file", {"path": "tests/unit/test_x.py"}).ok
+    assert "older than this task" in b.execute("delete_file", {"path": "app/a.py"}).text
+    assert not b.execute("delete_file", {"path": ".env"}).ok
+    assert (tmp_path / "app/a.py").exists() and (tmp_path / ".env").exists()
+
+
+def test_a_wrong_argument_name_is_understood_if_it_is_clear(box):
+    b = box()
+    assert b.execute("read_file", {"file": "app/a.py"}).ok
+    assert "needs these text arguments" in b.execute("read_file", {"file": "app/a.py", "other": "x"}).text
+    assert "needs these text arguments" in b.execute("write_file", {"text": "x"}).text
+
+
+def test_a_module_script_may_use_require(tmp_path):
+    GitRepository(tmp_path).init()
+    actions = Actions(
+        run_script=lambda name: ToolResult(True, (tmp_path / name).read_text()), scratch="s.mjs", **_NO_ACTIONS
+    )
+    b = Toolbox(tmp_path, Permissions(frozenset(SPECS), ()), actions)
+    assert b.execute("run_script", {"code": "const fs = require('fs')"}).text.startswith("import { createRequire")
+    assert b.execute("run_script", {"code": "1"}).text.strip() == "1"
 
 
 def test_write_permissions(box, tmp_path):
@@ -217,7 +252,7 @@ def test_finish_is_questioned_while_checks_fail(box):
 
 
 def test_scratch_script_is_removed(box, tmp_path):
-    assert box().execute("run_python", {"code": "print(1)"}).text == "print(1)"
+    assert box().execute("run_script", {"code": "print(1)"}).text == "print(1)"
     assert not list(tmp_path.glob("_aep_*"))
 
 
@@ -305,15 +340,15 @@ def test_plans_without_a_model():
         {"path": "app/money.py", "purpose": "Amounts", "uses": []},
     ]
     everything = ["app/money.py", "app/store.py", "app/cli.py", "app/__init__.py"]
-    split, single = plan_for(modules, one_agent=False), plan_for(modules, one_agent=True)
+    split, single = plan_for(modules), main_plan(modules)
     assert [t.files for t in split.tasks] == [everything[:1], everything[1:2], everything[2:]]
     assert [t.files for t in single.tasks] == [everything]
     for p in (split, single):
         p.check({m["path"] for m in modules}, {m["path"]: m["uses"] for m in modules})
-    assert [t.title for t in plan_for(modules[1:2], one_agent=True).tasks] == ["Implement app/cli.py"]
-    assert plan_for(modules[:1], one_agent=False).tasks[0].files == ["app/__init__.py"]
+    assert [t.title for t in plan_for(modules[1:2]).tasks] == ["Implement app/cli.py"]
+    assert plan_for(modules[:1]).tasks[0].files == ["app/__init__.py"]
     circle = [{"path": "a.py", "purpose": "A", "uses": ["b.py"]}, {"path": "b.py", "purpose": "B", "uses": ["a.py"]}]
-    assert plan_for(circle, one_agent=True).tasks[0].files == ["a.py", "b.py"]
+    assert main_plan(circle).tasks[0].files == ["a.py", "b.py"]
 
 
 def test_imports_decide_the_order():
@@ -362,9 +397,9 @@ def test_invalid_plans_are_rejected(tasks, message):
 
 def test_execution_order_and_paths():
     assert execution_order({"a": ["b"], "b": [], "c": ["a"]}) == ["b", "a", "c"]
-    for bad in ["app/", "app", "../a.py", "C:/a.py", ".git/x.py", "pyproject.toml"]:
+    for bad in ["app/", "app", "../a.py", "C:/a.py", ".git/x.py", "pyproject.toml", "src/a.test.ts"]:
         with pytest.raises(ValueError):
-            check_product_path(bad)
+            check_product_path(bad, ["pyproject.toml"])
 
 
 # Evidence

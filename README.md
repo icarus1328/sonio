@@ -1,6 +1,6 @@
 # Sonio
 
-Sonio is a coding agent platform that turns a software request into tested Python code on your own Windows PC. A team of AI agents plans, writes, runs, repairs and reviews the work, using local open models through Ollama or, if you choose, cloud models with your own API key.
+Sonio is a coding agent platform that turns a software request into tested Python, JavaScript or TypeScript code on your own Windows PC. AI agents plan, write, run and repair the work, using local open models through Ollama or, if you choose, cloud models with your own API key.
 
 **What it does**
 
@@ -10,7 +10,7 @@ Sonio is a coding agent platform that turns a software request into tested Pytho
 - Works on new projects and on copies of your existing Git repositories.
 - Shows which open models run on your PC, and downloads or deletes them for you.
 
-This is an early version (0.1). It writes and tests Python only, and results depend on the model. See [what works and what does not](docs/IMPLEMENTATION_STATUS.md).
+This is an early version (0.1). It writes and tests Python, JavaScript and TypeScript, and results depend on the model. See [what works and what does not](docs/IMPLEMENTATION_STATUS.md).
 
 ## What you need
 
@@ -64,11 +64,21 @@ Open http://127.0.0.1:3400 in your browser. Keep the PowerShell window open; **C
 To work on code that exists, choose **Existing repositories** and give a GitHub link or the folder of a local repository. Use **Add another repository** if the project is spread over several, such as backend, frontend and database. Each one becomes a folder of the project, with its history. To start from a branch, use its link: `https://github.com/owner/repository/tree/branch`.
 
 - The originals are never changed and nothing is pushed to GitHub.
-- Agents write and test Python. A repository without Python can be added for them to read, but at least one must contain Python.
-- For a private repository, clone it once in a terminal on this computer and sign in. The platform uses the same stored sign-in.
+- Agents write and test Python, JavaScript and TypeScript. Repositories in other languages can be added for them to read, but at least one must be in a language they know. Among several repositories, JavaScript and TypeScript need a `package.json`.
+- For private repositories, choose **Connect GitHub** in **Protocols** and sign in on GitHub's page. You can then pick from your repositories by typing.
 - To bring finished work back, run `git subtree split --prefix=<folder> -b <branch>` in the project. The new branch continues the history of the original repository, and you can push it there yourself.
 
 The code is an ordinary Git repository in `projects\`. To work in it with your own editor, pause running work first and wait until it says *Paused*.
+
+## Who does the work
+
+For small work, one main engineer writes, runs and fixes everything. For larger work, or if you choose **Use the whole team**, separate agents write the code, the tests and the review. Either way, Sonio runs the build and the tests itself, and only their results count.
+
+For a new project, the request decides the language, or you choose it. An agent that needs a package outside the approved lists has to ask you first.
+
+## Deleting projects
+
+In **Command Centre**, the bin next to a project deletes its folder, its Git history and all records of the work. This cannot be undone. Merged work that you still need has to be copied out of `projects\` first.
 
 ## Update
 

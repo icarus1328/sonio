@@ -8,9 +8,9 @@ Errors have the form `{"error": {"code": "conflict", "message": "..."}}`. Invali
 |---|---|
 | `GET /health`, `GET /resources`, `GET /settings` | State of the platform, hardware use, active configuration |
 | `GET /agents` | Role definitions, and the working methods (`guides`) that are added when a model has skills turned on |
-| `GET /projects`, `POST /projects` | List; create with `{name, objective, sources}`. `sources` is a list of `{location, folder}`, at most 8: a GitHub link or the full path of a local Git repository, and the folder it gets if there are several. Answers when everything is copied |
-| `GET /projects/{id}`, `DELETE /projects/{id}` | Details; archive. Files stay on disk |
-| `PATCH /projects/{id}/settings` | `{require_plan_approval}` |
+| `GET /projects`, `POST /projects` | List; create with `{name, objective, sources, language}`. `language` is `python`, `javascript`, `typescript` or `null`, which lets the request decide. `sources` is a list of `{location, folder}`, at most 8: a GitHub link or the full path of a local Git repository, and the folder it gets if there are several. Answers when everything is copied |
+| `GET /projects/{id}`, `DELETE /projects/{id}` | Details; delete for good, with files and history. Refused while work is active |
+| `PATCH /projects/{id}/settings` | `{require_plan_approval, team}`. `team` uses several agents for small work too |
 | `GET /projects/{id}/files`, `.../files/content?path=`, `.../git` | Browse files and history |
 | `POST /projects/{id}/workflows` | Start work with `{request}`. One at a time per project |
 | `GET /workflows/{id}` | Everything about one request: criteria, tasks, agents, commands, tests, evidence, findings |
@@ -31,6 +31,9 @@ Errors have the form `{"error": {"code": "conflict", "message": "..."}}`. Invali
 | `GET /requirements/chats`, `POST`, `DELETE /requirements/chats/{id}` | Conversations of Blueprint, the requirement generator |
 | `GET /requirements/chats/{id}/messages`, `POST` | Read; send a form with `text` and up to five `files`. The answer is written in the background |
 | `GET /requirements/messages/{id}`, `POST .../cancel` | One requirement; stop writing it. `POST .../retry` writes a failed or stopped one again |
+| `GET /github`, `PUT`, `DELETE` | Accounts that are signed in on this computer; choose one with `{account}`; forget the choice |
+| `POST /github/sign-in`, `DELETE` | Open GitHub's sign-in page in the browser; stop waiting for it. `GET /github` shows the progress |
+| `GET /github/repositories` | The repositories of the chosen account, up to 500 |
 | `GET /events`, `GET /events/stream` | Stored and live events, optionally `?project_id=`. The stream uses server-sent events and continues after `Last-Event-ID` |
 
 Writing requests from a browser are accepted only from the origins in `AEP_FRONTEND_ORIGINS`.

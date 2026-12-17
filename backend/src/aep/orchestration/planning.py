@@ -3,11 +3,11 @@
 Nodes may run again after a crash, so each one first checks whether its result is already stored.
 """
 
-import sys
 from functools import partial
 
 from sqlalchemy import func, select
 
+from aep.agents.roles import MAIN_ENGINEER
 from aep.agents.runner import AgentSession
 from aep.agents.schemas import (
     ArchitecturePlan,
@@ -15,6 +15,7 @@ from aep.agents.schemas import (
     RequestCoverage,
     RequirementsSpec,
     execution_order,
+    main_plan,
     plan_for,
     split_request,
 )
@@ -36,9 +37,7 @@ from aep.domain.states import TaskState
 from aep.orchestration.context import RunContext, is_test, render_files, render_tree
 from aep.orchestration.services import Services, State
 from aep.testing.acceptance import acceptance_batches
-from aep.testing.toolchains import TOOLCHAINS, detect_toolchain, normalise
-
-_ONE_AGENT_MODULES = 8  # more does not fit into the context of one agent
+from aep.testing.toolchains import Stack, detect_stack, languages_for
 
 
 class PlanningNodes:
@@ -60,9 +59,7 @@ class PlanningNodes:
             if repo.current_branch() != branch:
                 repo.switch(branch)
             base = wf.base_commit or repo.merge_base(ctx.project.base_branch, branch)
-        toolchain = detect_toolchain(ctx.workspace)
-        if toolchain is None:
-            toolchain = TOOLCHAINS["python"]
+        toolchain = detect_stack(ctx.workspace) or self._choose_language(ctx)
         if ctx.project.origin == "new":
             toolchain.scaffold(ctx.workspace, ctx.project.name)
             repo.commit_all("Add project skeleton")
@@ -71,6 +68,17 @@ class PlanningNodes:
             row.branch, row.base_commit, row.toolchain = branch, base, toolchain.name
             s.get_one(Project, ctx.project.id).toolchain = toolchain.name
         return {}
+
+    def _choose_language(self, ctx: RunContext) -> Stack:
+        """The developer's choice, or what the request asks for."""
+        if ctx.project.toolchain:
+            return Stack(ctx.project.toolchain)
+        name, other = languages_for(f"{ctx.workflow.request}\n{ctx.project.objective}")
+        stack = Stack(name)
+        if other:
+            message = f"The request mentions {other}, which Sonio cannot build and test yet. It uses {stack.title}."
+            self._s.events.emit("language.unsupported", message, ctx.scope(), level="warning")
+        return stack
 
     def requirements(self, state: State) -> State:
         ctx = self._s.context(state)
@@ -153,7 +161,7 @@ class PlanningNodes:
 
     def _existing(self, ctx: RunContext, budget: int) -> str:
         files = ctx.repo.tracked_files()
-        source = [f for f in files if f.endswith(".py")]
+        source = [f for f in files if ctx.toolchain.is_source(f) and f not in ctx.toolchain.managed()]
         if not source:
             return f"This is a new, empty project. Technology: {ctx.toolchain.description}.\n\n"
         ordered = sorted(source, key=is_test)
@@ -172,12 +180,13 @@ class PlanningNodes:
             prompt = f"Specification:\n{specification}\n\n{self._existing(ctx, agent.context_chars)}"
             prompt += (
                 "Design the architecture. List only the modules that must be created or changed. "
-                "For new projects put source files in the package directory app/. "
-                "Every acceptance criterion must be testable by calling the public interface."
+                f"For new projects put source files in {self._folders(ctx)}. "
+                "Every acceptance criterion must be testable by calling the public interface.\n\n"
+                f"About the technology:\n{ctx.toolchain.guide(ctx.workspace, 'design')}"
             )
 
             def validate(plan: ArchitecturePlan) -> None:
-                plan.check()
+                plan.check(ctx.toolchain.managed())
                 ctx.check_writable(m.path for m in plan.modules)
 
             plan = agent.structured(prompt, ArchitecturePlan, validate)
@@ -195,34 +204,43 @@ class PlanningNodes:
                 )
         return {}
 
+    @staticmethod
+    def _folders(ctx: RunContext) -> str:
+        languages = ctx.toolchain.languages
+        if len(languages) == 1:
+            return f"the directory {languages[0].profile.source_folder}"
+        return " and ".join(f"{t.profile.source_folder} for {t.profile.title}" for t in languages)
+
     def environment(self, state: State) -> State:
         """Install packages. Anything not pre-approved needs the developer's consent."""
         ctx = self._s.context(state)
         toolchain = ctx.toolchain
         proposed = (ctx.workflow.architecture or {}).get("packages", [])
-        # Models often list standard library modules as packages.
-        proposed = [p for p in proposed if normalise(p).replace("-", "_") not in sys.stdlib_module_names]
-        declared = toolchain.declared_packages(ctx.workspace)
-        wanted = list(dict.fromkeys([*declared, *proposed]))
-        if any(normalise(p) == "fastapi" for p in wanted):
-            wanted.append("httpx")  # needed by FastAPI's test client
+        new = ctx.project.origin == "new"
+        wanted = toolchain.wanted(ctx.workspace, proposed, new=new)
         if unapproved := toolchain.unapproved(wanted):
             self._s.require_approval(
                 ctx, "packages", f"Install packages: {', '.join(unapproved)}", {"packages": unapproved}
             )
         self._s.events.emit("environment.installing", "Creating the project environment", ctx.scope())
-        toolchain.install(ctx.workspace, wanted)
-        if ctx.project.origin == "new":
-            toolchain.declare(ctx.workspace, proposed)
-            ctx.repo.commit_all("Declare dependencies")
+        toolchain.install(ctx.workspace, wanted, partial(self._s.broker.install, cancelled=ctx.cancelled))
+        for language in toolchain.languages if new else []:
+            language.declare(ctx.workspace, [p for p in proposed if p in wanted[language.profile.name]])
+        ctx.repo.commit_all("Declare dependencies")
         self._s.broker.prepare_workspace(ctx.workspace)
         with self._s.db.session() as s:
             query = select(TestRun.id).where(TestRun.workflow_id == ctx.workflow.id, TestRun.scope == "baseline")
             measured = s.scalar(query)
         if not measured:
+            if not new and (failing := self._s.verifier.failing_builds(ctx)):
+                with self._s.db.session() as s:
+                    row = s.get_one(Workflow, ctx.workflow.id)
+                    row.architecture = {**(row.architecture or {}), "already_failing": failing}
+                message = f"This already fails before any change, so it is not checked: {', '.join(failing)}"
+                self._s.events.emit("environment.already_failing", message[:500], ctx.scope(), level="warning")
             # Failures that exist before any change must not be blamed on, or hidden by, this workflow.
             self._s.verifier.tests(ctx, "baseline", commit=ctx.repo.head())
-        return {"packages": wanted}
+        return {"packages": [p for listed in wanted.values() for p in listed]}
 
     def plan(self, state: State) -> State:
         ctx = self._s.context(state)
@@ -233,16 +251,16 @@ class PlanningNodes:
         modules = {m["path"] for m in architecture["modules"]}
         uses = {m["path"]: m.get("uses", []) for m in architecture["modules"]}
         sources = [path for path in modules if not path.endswith("__init__.py")]
-        one_agent = bool(ctx.project.settings.get("one_agent"))
-        if one_agent and len(sources) > _ONE_AGENT_MODULES:
-            one_agent = False
-            message = f"The design has {len(sources)} modules, too many for one agent, so the work is split up"
-            self._s.events.emit("plan.split", message, ctx.scope(), level="warning")
-        if one_agent or len(sources) <= self._s.simple_plan_modules:
-            plan = plan_for(architecture["modules"], one_agent=one_agent)
-            message = "One engineer writes the whole program" if one_agent else "One task for each module"
-            self._s.events.emit("plan.simple", message, ctx.scope())
-            self._store_plan(ctx, plan)
+        if not ctx.project.settings.get("team"):
+            if len(sources) <= self._s.main_agent_modules:
+                message = "Small enough for one main engineer, who writes, runs and fixes everything"
+                self._s.events.emit("plan.main", message, ctx.scope())
+                self._store_plan(ctx, main_plan(architecture["modules"]), alone=True)
+                return {}
+            self._s.events.emit("plan.team", f"The whole team works on the {len(sources)} modules", ctx.scope())
+        if len(sources) <= self._s.simple_plan_modules:
+            self._s.events.emit("plan.simple", "One task for each module", ctx.scope())
+            self._store_plan(ctx, plan_for(architecture["modules"]))
             return {}
         with self._s.agents.session(
             "project_manager", Activity.PLAN, "Plan the work", ctx.scope(), ctx.cancelled
@@ -263,12 +281,13 @@ class PlanningNodes:
         self._store_plan(ctx, plan)
         return {}
 
-    def _store_plan(self, ctx: RunContext, plan: EngineeringPlan) -> None:
+    def _store_plan(self, ctx: RunContext, plan: EngineeringPlan, *, alone: bool = False) -> None:
+        """Store milestones and tasks. `alone` gives the acceptance tests to the main engineer as well."""
         order = execution_order({t.key: t.depends_on for t in plan.tasks})
         with self._s.db.session() as s:
             rows: dict[str, Task] = {}
             milestone_of: dict[str, str] = {}
-            milestones = [*(m.title for m in plan.milestones), "Acceptance"]
+            milestones = [*(m.title for m in plan.milestones), *([] if alone else ["Acceptance"])]
             stored = [Milestone(workflow_id=ctx.workflow.id, number=n, title=t) for n, t in enumerate(milestones, 1)]
             s.add_all(stored)
             s.flush()
@@ -293,6 +312,16 @@ class PlanningNodes:
                 .select_from(AcceptanceCriterion)
                 .where(AcceptanceCriterion.workflow_id == ctx.workflow.id)
             )
+            language, root = ctx.main_language, ctx.test_root.rstrip("/")
+            if alone:
+                for row in rows.values():
+                    row.role = MAIN_ENGINEER
+                    file = language.acceptance_test(ctx.workspace, root, "acceptance")
+                    row.owned_paths = [*row.owned_paths, f"{ctx.acceptance_dir}/{file}"]
+            batches = [
+                (title, language.acceptance_test(ctx.workspace, root, name))
+                for title, name in ([] if alone else acceptance_batches(count or 0))
+            ]
             acceptance = [
                 Task(
                     workflow_id=ctx.workflow.id,
@@ -304,7 +333,7 @@ class PlanningNodes:
                     role="qa_engineer",
                     owned_paths=[f"{ctx.acceptance_dir}/{file}"],
                 )
-                for n, (title, file) in enumerate(acceptance_batches(count or 0), 1)
+                for n, (title, file) in enumerate(batches, 1)
             ]
             s.add_all([*rows.values(), *acceptance])
             s.flush()

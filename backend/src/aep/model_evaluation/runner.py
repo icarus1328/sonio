@@ -313,7 +313,7 @@ class EvaluationRunner:
             "write_file",
             "replace_in_file",
             "run_tests",
-            "run_python",
+            "run_script",
             "finish",
         }
         toolbox = Toolbox(workspace, Permissions(frozenset(tools), tuple(case.writable)), Actions(visible, script))

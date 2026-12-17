@@ -13,7 +13,7 @@ The plugin is written for an interactive assistant that has a shell, Git, subage
 | `systematic-debugging` | Debugging engineer: one hypothesis, tested with a script |
 | `requesting-code-review` | Code reviewer: check requirement by requirement |
 | `receiving-code-review` | Engineer who handles review findings: verify each finding before changing code |
-| `verification-before-completion` | Not given to agents. The platform enforces it: it runs the checks itself and ignores claims |
+| `verification-before-completion` | Main engineer: run it and read the output before claiming that it works. The platform also runs the checks itself and ignores claims |
 | `executing-plans`, `subagent-driven-development`, `dispatching-parallel-agents` | Not given to agents. Code distributes the work |
 | `using-git-worktrees`, `finishing-a-development-branch` | Not given to agents. Code handles branches, and you decide about merging |
 | `brainstorming` | Not usable: it is a conversation with a person |

@@ -4,14 +4,18 @@ import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from aep.database.models import AcceptanceCriterion, Project, Requirement, Workflow
 from aep.execution.paths import PROTECTED, is_secret
 from aep.git_integration.repository import GitRepository
 from aep.observability.events import Scope
-from aep.testing.toolchains import Toolchain
+from aep.testing.profile import Toolchain
+from aep.testing.toolchains import Stack
 
-_TEXT = {".py", ".md", ".toml", ".txt", ".json", ".yaml", ".yml", ".ini", ".cfg", ".sql", ".html", ".css", ".js"}
+_TEXT = {".py", ".md", ".toml", ".txt", ".json", ".yaml", ".yml", ".ini", ".cfg", ".sql", ".html", ".css"}
+_TEXT |= {".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx", ".vue", ".svelte"}
+_LOCK_FILES = {"package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml"}  # long, and nothing to learn from them
 
 
 @dataclass(frozen=True)
@@ -19,7 +23,7 @@ class RunContext:
     workflow: Workflow
     project: Project
     workspace: Path
-    toolchain: Toolchain
+    toolchain: Stack
     cancelled: Callable[[], bool]
 
     @property
@@ -27,14 +31,45 @@ class RunContext:
         return GitRepository(self.workspace)
 
     @property
+    def designed(self) -> list[str]:
+        """The files that the design creates or changes."""
+        return [m["path"] for m in (self.workflow.architecture or {}).get("modules", [])]
+
+    @property
+    def main_language(self) -> Toolchain:
+        """The language of the acceptance tests and scripts: the one that most of the work is in."""
+        return self.toolchain.main(self.designed)
+
+    @property
+    def test_root(self) -> str:
+        """Tests belong to the part of the project that they test, with a slash at the end, or an empty text."""
+        root = self.main_language.root_of(self.workspace, self.designed)
+        return f"{root}/" if root else ""
+
+    @property
     def acceptance_dir(self) -> str:
         """Each workflow numbers its criteria from 1, so its tests live in their own directory."""
-        return f"{self.toolchain.acceptance_dir}/wf_{self.workflow.id[:8]}"
+        return f"{self.test_root}tests/acceptance/wf_{self.workflow.id[:8]}"
+
+    @property
+    def unit_tests(self) -> list[str]:
+        roots = {t.root_of(self.workspace, [p]) for p in self.designed if (t := self.toolchain.of(p))}
+        return [f"{r}/tests/unit/**" if r else "tests/unit/**" for r in sorted(roots | {""})]
+
+    def programs(self) -> dict[str, str]:
+        """How to start the command line programs, and their files.
+
+        In an existing JavaScript project only those that this work is about: many files there are scripts of some kind.
+        """
+        found = self.toolchain.programs(self.workspace, self.product_files())
+        if self.project.origin == "new":
+            return found
+        return {c: f for c, f in found.items() if f.endswith(".py") or f in self.designed}
 
     @property
     def read_only(self) -> list[str]:
         """Folders of repositories that nothing here can test, so nobody may change them."""
-        return [s["folder"] for s in self.project.sources if s["folder"] and not s["python"]]
+        return [s["folder"] for s in self.project.sources if s["folder"] and not languages_of(s)]
 
     def writable(self, paths: Iterable[str]) -> list[str]:
         # Upper and lower case name the same folder on Windows.
@@ -53,13 +88,22 @@ class RunContext:
         return [f for f in self.repo.tracked_files() if not is_test(f) and visible(f)]
 
 
+def languages_of(source: dict[str, Any]) -> list[str]:
+    """Projects of earlier versions only know whether a repository contains Python."""
+    found: list[str] = source.get("languages", ["python"] if source.get("python") else [])
+    return found
+
+
 def is_test(path: str) -> bool:
-    return "tests" in path.split("/")[:-1]
+    *folders, name = path.split("/")
+    return "tests" in folders or "__tests__" in folders or bool(re.search(r"\.(test|spec)\.[cm]?[jt]sx?$", name))
 
 
 def visible(path: str) -> bool:
     parts = Path(path).parts
-    return not set(parts) & PROTECTED and not is_secret(parts[-1]) and Path(path).suffix in _TEXT
+    if set(parts) & PROTECTED or is_secret(parts[-1]) or parts[-1] in _LOCK_FILES:
+        return False
+    return Path(path).suffix in _TEXT
 
 
 def render_files(workspace: Path, paths: Iterable[str], budget: int) -> str:
@@ -106,6 +150,6 @@ def render_specification(requirements: list[Requirement], criteria: list[Accepta
 def files_in_output(output: str, known: Iterable[str]) -> list[str]:
     """Project files mentioned in command output, most recently mentioned first."""
     by_path = set(known)
-    found = re.findall(r"[\w./\\-]+\.py", output)
+    found = re.findall(r"[\w./\\-]+\.(?:py|[cm]?[jt]sx?|html|css|json)\b", output)
     normalised = [f.replace("\\", "/").lstrip("./") for f in reversed(found)]
     return list(dict.fromkeys(f for f in normalised if f in by_path))

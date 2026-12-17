@@ -1,22 +1,22 @@
 """Independent verification. Everything here is observed by running commands; nothing is taken from an agent."""
 
 import json
-import re
-from collections.abc import Sequence
+import sys
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 from typing import Any
 
 from aep.database.models import TestResult, TestRun
 from aep.database.session import Database
 from aep.domain.states import Verdict
 from aep.execution.broker import CommandResult, ExecutionBroker
+from aep.execution.policy import Program
 from aep.orchestration.context import RunContext
-from aep.testing.junit import TestCase, parse_junit
-from aep.testing.trial import TRIAL_RESULT
+from aep.testing.junit import TestCase
+from aep.testing.profile import Job
+from aep.testing.trial import TRIAL_RESULT, TRIAL_SCRIPT, trial_script
 from aep.tools.toolbox import ToolResult
-
-_NO_TESTS_COLLECTED = 5
-_REPORT = ".aep/junit.xml"
 
 
 @dataclass(frozen=True)
@@ -50,52 +50,83 @@ class Verifier:
     def _run(
         self,
         ctx: RunContext,
-        argv: list[str],
+        argv: Sequence[str],
         purpose: str,
         task_id: str | None,
         timeout_s: float | None = None,
         collect: Sequence[str] = (),
+        folder: str = "",
+        programs: Mapping[str, Program] | None = None,
     ) -> CommandResult:
         return self._broker.run(
             ctx.workspace,
             argv,
-            ctx.toolchain.executables(ctx.workspace),
+            {**ctx.toolchain.executables(ctx.workspace, folder), **(programs or {})},
             ctx.scope(task_id),
             purpose,
             timeout_s=timeout_s,
             cancelled=ctx.cancelled,
             collect=collect,
             python_path=ctx.toolchain.import_paths(ctx.workspace),
+            folder=folder,
         )
 
     def script(self, ctx: RunContext, name: str, task_id: str | None = None) -> ToolResult:
         """Run a script an agent wrote to find something out. Its output is information, not evidence."""
-        result = self._run(ctx, ["python", name], "script", task_id, timeout_s=30)
-        output = result.output(5000).strip() or "(no output)"
-        return ToolResult(result.ok, output if result.ok else f"{output}\n(exit code {result.exit_code})")
+        result = self._run(ctx, [self._interpreter(name), name], "script", task_id, timeout_s=30)
+        return self._told(result, 5000)
 
-    def starts(self, ctx: RunContext, module: str, task_id: str | None = None) -> Check:
+    @staticmethod
+    def _interpreter(name: str) -> str:
+        return "python" if name.endswith(".py") else "node"
+
+    def command(self, ctx: RunContext, argv: list[str], folder: str, task_id: str | None = None) -> ToolResult:
+        """Run a command that an agent chose. Like the output of a script, it proves nothing."""
+        return self._told(self._run(ctx, argv, "command", task_id, timeout_s=60, folder=folder), 8000)
+
+    @staticmethod
+    def _told(result: CommandResult, limit: int) -> ToolResult:
+        output = result.output(limit).strip() or "(no output)"
+        if result.ok:
+            return ToolResult(True, output)
+        end = "stopped because it took too long" if result.outcome == "timed_out" else f"exit code {result.exit_code}"
+        return ToolResult(False, f"{output}\n({end})")
+
+    def starts(self, ctx: RunContext, program: str, task_id: str | None = None) -> Check:
         """Start a command line program as its user would. One that does nothing has no call of its main function."""
-        result = self._run(ctx, ["python", "-m", module, "--help"], "start", task_id, timeout_s=60)
+        result = self._run(ctx, [*program.split(), "--help"], "start", task_id, timeout_s=60)
         output = result.output(3000).strip()
         if result.ok and output:
-            return Check(f"start of {module}", "passed", f"python -m {module} starts.", result.id)
-        detail = f"`python -m {module} --help` has to print a help text. "
+            return Check(f"start of {program}", "passed", f"{program} starts.", result.id)
+        detail = f"`{program} --help` has to print a help text and end with exit code 0. "
         if output:
             detail += f"It ended with exit code {result.exit_code}:\n{output}"
         else:
-            detail += (
-                "It did nothing and printed nothing, so nothing calls its main function. End the file with "
-                '`if __name__ == "__main__":` and a call of it.'
+            detail += "It did nothing and printed nothing, so nothing calls its main function. End the file with "
+            python = program.startswith("python")
+            detail += '`if __name__ == "__main__":` and a call of it.' if python else "a call of it."
+        return Check(f"start of {program}", "failed", detail, result.id)
+
+    def usage(self, ctx: RunContext, program: str) -> str:
+        return self._run(ctx, [*program.split(), "--help"], "start", None, timeout_s=60).output(3000).strip()
+
+    def trial(
+        self, ctx: RunContext, program: str, scenarios: list[dict[str, Any]]
+    ) -> list[list[dict[str, Any]]] | None:
+        """Use a program in every scenario. Returns what each step did, or None if there is no usable result."""
+        name, *arguments = program.split()
+        start = ctx.toolchain.executables(ctx.workspace)[name]
+        script = ctx.workspace / TRIAL_SCRIPT
+        command = [str(start.path), *start.prefix, *arguments]
+        script.write_text(trial_script(command, scenarios), "utf-8", newline="\n")
+        # The platform's Python runs the script, and the script starts the program with whatever it needs.
+        python = Program(Path(getattr(sys, "_base_executable", sys.executable)))
+        try:
+            result = self._run(
+                ctx, ["python", TRIAL_SCRIPT], "trial", None, collect=[TRIAL_RESULT], programs={"python": python}
             )
-        return Check(f"start of {module}", "failed", detail, result.id)
-
-    def usage(self, ctx: RunContext, module: str) -> str:
-        return self._run(ctx, ["python", "-m", module, "--help"], "start", None, timeout_s=60).output(3000).strip()
-
-    def trial(self, ctx: RunContext, script: str) -> list[list[dict[str, Any]]] | None:
-        """Run a trial script. Returns what each step did, or None if there is no usable result."""
-        result = self._run(ctx, ["python", script], "trial", None, collect=[TRIAL_RESULT])
+        finally:
+            script.unlink(missing_ok=True)
         try:
             found = json.loads(result.files.get(TRIAL_RESULT, b"null"))
         except ValueError:
@@ -103,9 +134,32 @@ class Verifier:
         return found if isinstance(found, list) else None
 
     def build(self, ctx: RunContext, task_id: str | None = None) -> Check:
-        result = self._run(ctx, ctx.toolchain.build_command(ctx.workspace), "build", task_id)
-        detail = "The project compiles." if result.ok else result.output(4000) or f"Exit code {result.exit_code}"
-        return Check("build", "passed" if result.ok else "failed", detail, result.id)
+        """Everything that has to work before tests make sense: reading the code, checking types, building pages."""
+        before = (ctx.workflow.architecture or {}).get("already_failing", [])
+        done, skipped, last = [], [], None
+        for job in ctx.toolchain.builds(ctx.workspace):
+            if job.name in before:
+                skipped.append(job.name)
+                continue
+            result = self._job(ctx, job, "build", task_id)
+            last = result.id
+            if not result.ok:
+                output = result.output(5000).strip() or f"Exit code {result.exit_code}"
+                return Check("build", "failed", f"{job.name} failed:\n{output}", result.id)
+            done.append(job.name)
+        detail = f"The project builds ({', '.join(done)})."
+        if skipped:
+            detail += f" Not checked, because it failed before this work started: {', '.join(skipped)}."
+        return Check("build", "passed", detail, last)
+
+    def failing_builds(self, ctx: RunContext) -> list[str]:
+        """Build steps of an imported project that do not work before anything is changed."""
+        jobs = [j for j in ctx.toolchain.builds(ctx.workspace) if j.argv[0] != "python"]
+        return [j.name for j in jobs if not self._job(ctx, j, "build:baseline", None).ok]
+
+    def _job(self, ctx: RunContext, job: Job, purpose: str, task_id: str | None) -> CommandResult:
+        collect = [job.report] if job.report else []
+        return self._run(ctx, job.argv, purpose, task_id, None, collect, job.folder, job.programs)
 
     def tests(
         self,
@@ -116,29 +170,43 @@ class Verifier:
         commit: str | None = None,
     ) -> TestOutcome:
         """Run the whole suite. Failures that already existed before the workflow started do not fail the check."""
-        command = ctx.toolchain.test_command(_REPORT)
-        if ctx.toolchain.parts(ctx.workspace):  # test files in different parts can have the same name
-            command.append("--import-mode=importlib")
-        result = self._run(ctx, command, f"tests:{scope}", task_id, collect=[_REPORT])
-        cases = parse_junit(result.files.get(_REPORT))
-        output = result.output(6000)
-        if result.exit_code == _NO_TESTS_COLLECTED and not cases:
-            return TestOutcome(Check("tests", "not_run", "There are no tests to run.", result.id), [], output)
-        if cases is None or result.outcome != "exited":
-            reason = "timed out" if result.outcome == "timed_out" else "ended without a report"
-            return TestOutcome(Check("tests", "failed", f"The test run {reason}.\n{output}", result.id), [], output)
-        self._store(ctx, scope, task_id, result.id, commit, cases)
+        cases: list[TestCase] = []
+        outputs, crashed, last = [], [], ""
+        for job in ctx.toolchain.tests(ctx.workspace):
+            result = self._job(ctx, job, f"tests:{scope}", task_id)
+            output, last = result.output(6000), result.id
+            if job.read:
+                found = job.read(result.files.get(job.report or ""), result.folder)
+            else:  # all that is known about it is whether it succeeded
+                outcome = "passed" if result.ok else "failed"
+                found = [TestCase(job.name, outcome, result.duration_ms / 1000, None if result.ok else output[-4000:])]
+            if result.exit_code == job.no_tests and job.no_tests is not None and not found:
+                continue
+            outputs.append(output)
+            if found is None or result.outcome != "exited":
+                reason = "timed out" if result.outcome == "timed_out" else "ended without a report"
+                detail = f"The test run {reason}.\n{output}"
+                return TestOutcome(Check("tests", "failed", detail, result.id), [], output)
+            # A nonzero exit without a failing test (a crash at shutdown, for example) is still a failure.
+            if result.exit_code != 0 and not any(c.outcome in ("failed", "error") for c in found):
+                crashed.append(job.name)
+            cases += found
+        output = "\n".join(outputs)
+        if not cases and not crashed:
+            return TestOutcome(Check("tests", "not_run", "There are no tests to run.", last or None), [], output)
+        self._store(ctx, scope, task_id, last, commit, cases)
         bad = [c for c in cases if c.outcome in ("failed", "error")]
         new = [c for c in bad if c.name not in known_failures]
         passed = sum(c.outcome == "passed" for c in cases)
         summary = f"{passed} of {len(cases)} tests passed"
         if len(bad) > len(new):
             summary += f"; {len(bad) - len(new)} failed before this work started"
-        # A nonzero exit without a failing test (a crash at shutdown, for example) is still a failure.
-        ok = not new and passed > 0 and (result.exit_code == 0 or bool(bad))
         if new:
             summary += "; failing: " + ", ".join(c.name for c in new[:10])
-        return TestOutcome(Check("tests", "passed" if ok else "failed", summary, result.id), cases, output)
+        if crashed:
+            summary += f"; {', '.join(crashed)} ended with an error"
+        ok = not new and passed > 0 and not crashed
+        return TestOutcome(Check("tests", "passed" if ok else "failed", summary, last), cases, output)
 
     def _store(
         self, ctx: RunContext, scope: str, task_id: str | None, command: str, commit: str | None, cases: list[TestCase]
@@ -168,8 +236,7 @@ class Verifier:
 
 def criterion_verdict(number: int, cases: list[TestCase], covered: set[int], directory: str) -> tuple[Verdict, str]:
     """Judge one acceptance criterion from executed tests only."""
-    prefix = re.compile(rf"^test_ac_{number}(_|$)")
-    mine = [c for c in cases if c.name.startswith(f"{directory}/") and prefix.match(c.function)]
+    mine = [c for c in cases if c.name.startswith(f"{directory}/") and c.criterion() == number]
     executed = [c for c in mine if c.outcome != "skipped"]
     failed = [c.function for c in executed if c.outcome != "passed"]
     if failed:

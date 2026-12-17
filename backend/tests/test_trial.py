@@ -48,15 +48,16 @@ def test_tests_of_a_program_have_to_start_it(tmp_path, text, ok):
 
 
 def test_many_criteria_are_shared_out(tmp_path):
-    assert acceptance_batches(10) == [("Write and run acceptance tests", "test_acceptance.py")]
+    assert acceptance_batches(10) == [("Write and run acceptance tests", "acceptance")]
     batches = acceptance_batches(19)
     assert [file for _, file in batches] == [
-        "test_criteria_1_to_8.py",
-        "test_criteria_9_to_16.py",
-        "test_criteria_17_to_19.py",
+        "criteria_1_to_8",
+        "criteria_9_to_16",
+        "criteria_17_to_19",
     ]
     everything = set(range(1, 20))
     assert batch_of("t/test_criteria_17_to_19.py", everything) == {17, 18, 19}
+    assert batch_of("t/criteria_17_to_19.test.ts", everything) == {17, 18, 19}
     assert batch_of("t/test_acceptance.py", everything) == everything
 
     (tmp_path / "app").mkdir()
