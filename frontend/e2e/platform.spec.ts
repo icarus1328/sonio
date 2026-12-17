@@ -62,6 +62,13 @@ test("a request becomes verified, reviewable, mergeable work", async ({ page }) 
   await expect(page.locator("header").getByText("Merged into main")).toBeVisible(); // state lives in the database
   await page.getByRole("link", { name: "Command Centre" }).click();
   await expect(page.getByRole("link", { name: /Calculator/ })).toContainText("Verified");
+
+  await page.getByRole("button", { name: "Delete Calculator" }).click();
+  await page.getByRole("button", { name: "Keep it" }).click();
+  await expect(page.getByRole("link", { name: /Calculator/ })).toBeVisible();
+  await page.getByRole("button", { name: "Delete Calculator" }).click();
+  await page.getByRole("button", { name: "Delete for good" }).click();
+  await expect(page.getByText("No projects yet.")).toBeVisible();
   expect(problems).toEqual([]);
 });
 

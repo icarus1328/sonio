@@ -1,10 +1,11 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
-import { useAction } from "@/lib/hooks";
-import type { Project, RequirementMessage } from "@/lib/types";
+import { useAction, useApi } from "@/lib/hooks";
+import type { GitHubRepository, GitHubStatus, Project, RequirementMessage } from "@/lib/types";
 import { Icon } from "./icons";
 import { ErrorNote } from "./ui";
 
@@ -12,10 +13,13 @@ type Source = { location: string; folder: string };
 const EMPTY: Source = { location: "", folder: "" };
 const MAX_SOURCES = 8;
 const EXAMPLES = ["backend", "frontend", "database"];
+const LANGUAGES = { "": "Decide from the request", python: "Python", javascript: "JavaScript", typescript: "TypeScript" };
 
 /** One project can consist of several repositories. Each one becomes a folder of the project. */
 function Repositories({ sources, onChange }: { sources: Source[]; onChange: (sources: Source[]) => void }) {
   const several = sources.length > 1;
+  const account = useApi<GitHubStatus>("/github").data?.account;
+  const { data: own, error: unlisted } = useApi<GitHubRepository[]>(account ? "/github/repositories" : null);
   const change = (index: number, part: Partial<Source>) => onChange(sources.map((s, i) => (i === index ? { ...s, ...part } : s)));
   return (
     <fieldset className="repositories">
@@ -29,6 +33,7 @@ function Repositories({ sources, onChange }: { sources: Source[]; onChange: (sou
                 required
                 placeholder="https://github.com/owner/repository"
                 value={s.location}
+                list={own ? "own-repositories" : undefined}
                 spellCheck={false}
                 onChange={(e) => change(i, { location: e.target.value })}
               />
@@ -55,6 +60,11 @@ function Repositories({ sources, onChange }: { sources: Source[]; onChange: (sou
           </li>
         ))}
       </ol>
+      {own && (
+        <datalist id="own-repositories">
+          {own.map((r) => <option key={r.url} value={r.url}>{r.private ? `${r.name} (private)` : r.name}</option>)}
+        </datalist>
+      )}
       {sources.length < MAX_SOURCES && (
         <button type="button" className="icon-button add" onClick={() => onChange([...sources, EMPTY])}>
           <Icon name="plus" /> Add another repository
@@ -62,8 +72,16 @@ function Repositories({ sources, onChange }: { sources: Source[]; onChange: (sou
       )}
       <p className="muted small">
         {several && "Without a folder name, the name of the repository is used. "}
-        Sonio works on a copy and never changes the originals. Agents write and test Python. A repository without Python can be added for them to read, but they cannot change it.
+        Sonio works on a copy and never changes the originals. Agents write and test Python, JavaScript and TypeScript. They can read repositories in other languages, but not change them.
       </p>
+      <p className="muted small">
+        {account ? (
+          <>{`Type to search the repositories of ${account}.`}</>
+        ) : (
+          <>For private repositories, <Link className="link" href="/settings">connect GitHub</Link>.</>
+        )}
+      </p>
+      <ErrorNote>{unlisted}</ErrorNote>
     </fieldset>
   );
 }
@@ -76,7 +94,8 @@ export function NewWork() {
   const [request, setRequest] = useState("");
   const [sources, setSources] = useState<Source[]>([EMPTY]);
   const [approve, setApprove] = useState(false);
-  const [single, setSingle] = useState(false);
+  const [team, setTeam] = useState(false);
+  const [language, setLanguage] = useState<keyof typeof LANGUAGES>("");
 
   // A requirement from the generator fills the form. Starting stays the developer's decision.
   const requirement = useSearchParams().get("requirement");
@@ -106,10 +125,11 @@ export function NewWork() {
         objective: request,
         // With a single repository its content is the project itself, so there is no folder to name.
         sources: origin === "imported" ? sources.map((s) => ({ ...s, folder: sources.length > 1 ? s.folder : "" })) : [],
+        language: (origin === "new" && language) || null,
       });
       try {
-        if (approve || single) {
-          await api(`/projects/${project.id}/settings`, "PATCH", { require_plan_approval: approve, one_agent: single });
+        if (approve || team) {
+          await api(`/projects/${project.id}/settings`, "PATCH", { require_plan_approval: approve, team });
         }
         await api(`/projects/${project.id}/workflows`, "POST", { request });
       } finally {
@@ -152,6 +172,14 @@ export function NewWork() {
           placeholder="Describe the behaviour you need, including what should happen when things go wrong."
         />
       </label>
+      {origin === "new" && (
+        <label className="field">
+          <span>Language</span>
+          <select value={language} onChange={(e) => setLanguage(e.target.value as keyof typeof LANGUAGES)}>
+            {Object.entries(LANGUAGES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select>
+        </label>
+      )}
       <div className="row spread">
         <div className="stack" style={{ gap: 6 }}>
           <label className="row small">
@@ -159,8 +187,8 @@ export function NewWork() {
             Ask me to approve the plan before coding
           </label>
           <label className="row small">
-            <input type="checkbox" checked={single} onChange={(e) => setSingle(e.target.checked)} />
-            Let one agent write the whole program (small programs only)
+            <input type="checkbox" checked={team} onChange={(e) => setTeam(e.target.checked)} />
+            Use the whole team, also for small work
           </label>
         </div>
         <button className="button primary" disabled={busy}>

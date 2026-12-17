@@ -1,0 +1,43 @@
+name = "python"
+title = "Python"
+engine = "python"
+description = "Python package with pytest (standard library, FastAPI, SQLAlchemy, SQLite and similar)"
+keywords = ["python", "fastapi", "flask", "django", "pytest", "pandas", "sqlalchemy", "pypi"]
+suggests = []
+extensions = [".py"]
+source_folder = "app/"
+managed = ["pyproject.toml", "requirements.txt"]
+approved_packages = "approved-python-packages.txt"
+base_packages = []
+test_file = "test_{name}.py"
+criterion_test = "test_ac_<number>_<what_it_checks>"
+scratch = "_aep_scratch.py"
+
+[programs.python]
+[programs.pytest]
+
+[commands]
+build = ["python", "-m", "compileall", "-q", "-x", "[.]venv|[.]aep|node_modules", "."]
+test = ["python", "-m", "pytest", "-q", "--tb=short", "-p", "no:cacheprovider", "--junitxml=.aep/junit.xml"]
+start = ["python", "-m"]
+
+[companions]
+fastapi = ["httpx"]
+
+[guide]
+engineer = """
+Python:
+- Import project modules by their full path from the project root, for example `from app.store import Store`.
+- Type-annotate functions. Tests use pytest; give each test its own file through pytest's tmp_path.
+- A command line program starts with `python -m <module>`, so its file ends with `if __name__ == "__main__":` and a call
+  of main. Start it once with an empty, new data file through run_script and subprocess, and look at what it prints.
+"""
+tests = """
+Python:
+- Write pytest tests named test_ac_<number>_<what_it_checks>. Use the tmp_path fixture for files.
+- Test a command line program as a user runs it: subprocess.run([sys.executable, "-m", "<module>", ...]) with a data file
+  that does not exist yet, and check its output and exit code. Do not prepare its database or call its functions.
+"""
+design = """
+Python: packages are PyPI packages. A module path looks like app/store.py.
+"""

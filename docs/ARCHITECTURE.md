@@ -35,9 +35,9 @@ prepare > requirements > architecture > environment > plan > approve_plan
 
 A specification that leaves something out would make every later check meaningless. The request is therefore split into exact quotes, code checks that the quotes cover it, and a quote without a criterion sends the specification back. After two attempts it becomes a criterion in the original words. Every agent also sees the original request.
 
-An agent that says it is finished only moves its task to *review required*. The verifier then compiles the project and runs the tests itself. The database refuses a completed task without an evidence record.
+An agent that says it is finished only moves its task to *review required*. The verifier then builds the project and runs the tests itself. The database refuses a completed task without an evidence record.
 
-Acceptance criteria are numbered. An independent QA agent writes tests named `test_ac_<number>_...`. The final verification reads pytest's XML report and maps each result to its criterion. Tests that cannot fail are rejected by inspecting their syntax tree. The verdict is calculated from these facts:
+Acceptance criteria are numbered. An independent QA agent writes tests named `test_ac_<number>_...`. (In JavaScript, the names start with `AC <number>:`.) The final verification reads the report of the test tool and maps each result to its criterion. Tests that cannot fail are rejected by inspecting their syntax tree. The verdict is calculated from these facts:
 
 | Verdict | Meaning |
 |---|---|
@@ -49,9 +49,23 @@ Failures that existed before the work began are recorded first and are not blame
 
 ## Agents
 
-Eleven roles are defined in `agents/roles.py` and stored, with versions, in the database. Each is named after a philosopher whose thinking fits the job: Socrates (requirements writer), Aristotle (product analyst), Plato (software architect), Confucius (project manager), Leibniz (backend), Diderot (database), Spinoza (integration), Popper (QA), Descartes (debugging), William James (user tester) and Kant (code reviewer). The names are for people only; models are not told them. The interface repeats them in `frontend/lib/agents.ts`. They differ in instructions, tools and the paths they may write. A task's agent may write only the files its task owns. QA cannot change product code; the reviewer cannot write at all.
+Twelve roles are defined in `agents/roles.py` and stored, with versions, in the database. Each is named after a philosopher whose thinking fits the job: Socrates (requirements writer), Aristotle (product analyst), Plato (software architect), Confucius (project manager), Hypatia (main engineer), Leibniz (backend), Diderot (database), Spinoza (integration), Popper (QA), Descartes (debugging), William James (user tester) and Kant (code reviewer). The names are for people only; models are not told them. The interface repeats them in `frontend/lib/agents.ts`. They differ in instructions, tools and the paths they may write. A task's agent may write only the files its task owns. QA cannot change product code; the reviewer cannot write at all.
+
+**One or several.** A design with at most 8 modules (`AEP_MAIN_AGENT_MODULES`) becomes a single task for the main engineer, who writes code and acceptance tests, runs them, and gets failures back directly, without a separate diagnosis or model review. Its tests are inspected like those of the QA agent, the security scan still runs, and the user tester still tries the program from the request alone. The report says that one agent wrote both. Larger work, or a project with the setting `team`, is split among the other roles.
 
 If the model has skills turned on, code adds one short working method to the instructions, chosen by the activity (`agents/skills.py`). The methods are adapted from the Superpowers plugin; [its sources and the reasons for leaving parts out](../shared/skills/superpowers/README.md) are in the repository. A method never changes tools or permissions, and the model cannot choose one. Each run records which method it used.
+
+## Languages
+
+Each language has a [profile](../shared/languages/README.md): how to recognise it, which programs may run, the commands that build and test, and what agents are told. An *engine* (`testing/python_toolchain.py`, `testing/node_toolchain.py`) installs packages and reads test reports. A project uses a `Stack` of one or more languages, for example Python and TypeScript in two folders.
+
+| | Python | JavaScript and TypeScript |
+|---|---|---|
+| Build | `compileall` | Every file is parsed; `tsc`; `npm run build` if there is one |
+| Tests | pytest | vitest, jest, `node --test`, or the project's own `npm test`, of which only success or failure is known |
+| Packages | Wheels only | npm without install scripts, confined, away from the project |
+
+Agents have a general tool, `run_command`. It splits a line into arguments without a shell, accepts only programs of the project's languages, and runs them in a temporary copy. What a command prints helps the agent but proves nothing. `npm install <name>` and `pip install <name>` are handed to the platform, which installs approved packages and asks you about others.
 
 ## Running project code
 
@@ -93,4 +107,4 @@ Cloud providers (`cloud.py`, `claude.py`) implement the same protocol, so agents
 - **A model runtime:** implement `ModelProvider` and add it in `application/container.py`.
 - **A role:** add a `RoleTemplate` in `agents/roles.py`, and name it in the plan schema if the planner may use it.
 - **A working method:** add a `Guide` for an `Activity` in `agents/skills.py`.
-- **A language:** implement `Toolchain` (`testing/toolchains.py`). Only Python exists today.
+- **A language:** add a profile in `shared/languages`. If no engine fits its tools, implement `Toolchain` (`testing/profile.py`) and add it in `testing/toolchains.py`.

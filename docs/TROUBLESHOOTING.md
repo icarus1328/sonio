@@ -24,7 +24,10 @@ Start with **System health** in the Command Centre. Detailed logs are in `logs\`
 | The key "was not stored" | The platform must be on an NTFS drive, because others cannot protect the file |
 | The model is very slow | Check **Memory** in **Neural Core**. *Partly on CPU* means it does not fit in GPU memory |
 | Project code is refused because isolation is unavailable | The project folder must be on an NTFS drive. Network drives and exFAT cannot store the labels |
-| A GitHub repository was not found | Check the link. If it is private, run `git clone` with it once in a terminal and sign in. GitHub gives the same answer for private and missing repositories |
+| A GitHub repository was not found | Check the link. If it is private, connect an account that can read it in **Protocols**. GitHub gives the same answer for private and missing repositories |
+| A project cannot be deleted because its folder is in use | Close the editor, terminal or Explorer window that has it open |
+| JavaScript tests only show `npm test` as one result | The project uses a test tool whose report Sonio cannot read. Success or failure still counts, but single criteria cannot be proven with it |
+| npm packages that need an install script do not work | These scripts are switched off on purpose. Choose a package without one |
 | Tests of an imported repository fail from the start | They run from the top of the project, with its Python folders on the import path. Settings in a subfolder's `pyproject.toml` or `pytest.ini` are not used. These failures are recorded as older than the work |
 | Work failed | The **Plan** tab shows each task's last error, **Execution** the full output. **Retry from the last step** gives it new attempts. A clearer request often helps more |
 | Work failed because the specification was wrong | Cancel or leave it, and start new work with the expected result stated exactly |

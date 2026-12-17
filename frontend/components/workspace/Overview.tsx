@@ -35,8 +35,8 @@ export function ApprovalCard({ approval, onDone }: { approval: Approval; onDone:
     <div className="notice stack" data-tone="warn">
       <h2>{approval.title}</h2>
       <p>
-        {approval.kind === "packages"
-          ? "These packages are not on the approved list. They will be downloaded from PyPI and project code can use them."
+        {approval.kind.startsWith("package")
+          ? "These packages are not on the approved list. They will be downloaded from PyPI or npm and project code can use them."
           : "Check the requirements, architecture and tasks in the Plan tab. Coding starts when you approve."}
       </p>
       {approval.details.packages && <code>{approval.details.packages.join(", ")}</code>}
@@ -135,7 +135,7 @@ export function Overview({ workflow, events, connected }: { workflow: WorkflowDe
           <Criteria workflow={workflow} />
         </Section>
         {workflow.trial && (
-          <Section title="Trial run" aside={<code className="muted">{`python -m ${workflow.trial.program}`}</code>}>
+          <Section title="Trial run" aside={<code className="muted">{workflow.trial.program.includes(" ") ? workflow.trial.program : `python -m ${workflow.trial.program}`}</code>}>
             <ErrorNote>{workflow.trial.error}</ErrorNote>
             <ul className="list">
               {workflow.trial.scenarios.map((s, i) => (

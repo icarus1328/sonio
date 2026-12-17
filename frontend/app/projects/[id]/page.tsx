@@ -140,7 +140,7 @@ export default function Workspace() {
                     ) : (
                       <span className="muted">{s.location}</span>
                     )}
-                    <span className="muted num">{`${s.branch}, ${s.commit.slice(0, 7)}${s.python ? "" : ", read only"}`}</span>
+                    <span className="muted num">{`${s.branch}, ${s.commit.slice(0, 7)}${(s.languages ? s.languages.length > 0 : s.python) ? "" : ", read only"}`}</span>
                   </li>
                 ))}
               </ul>

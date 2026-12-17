@@ -9,6 +9,7 @@ from aep.config import Settings
 from aep.database.session import Database
 from aep.documents.reader import DocumentReader
 from aep.execution.broker import ExecutionBroker
+from aep.git_integration.github import GitHubConnection
 from aep.model_evaluation.runner import EvaluationRunner
 from aep.model_runtime.connections import CloudConnections
 from aep.model_runtime.gateway import ModelGateway
@@ -47,7 +48,8 @@ class Container:
         self.db = Database(s.database_url)
         self.events = EventLog(self.db)
         self.broker = ExecutionBroker(s, self.db, self.events)
-        self.projects = ProjectService(s, self.db, self.events, self.broker)
+        self.github = GitHubConnection(s.secrets_dir)
+        self.projects = ProjectService(s, self.db, self.events, self.broker, self.github)
         self.models = ModelRegistry(self.db, self.providers or default_providers(s), s.ram_reserve_mb)
         self.cloud = CloudConnections(self.models, KeyStore(s.secrets_dir), s.inference_timeout_s)
         self.scheduler = InferenceScheduler(s.max_inference_concurrency, s.max_inference_queue)
@@ -65,6 +67,7 @@ class Container:
             tasks=TaskService(self.events),
             verifier=Verifier(self.db, self.broker),
             simple_plan_modules=s.simple_plan_modules,
+            main_agent_modules=s.main_agent_modules,
             max_repair_attempts=s.max_repair_attempts,
             agent_max_steps=s.agent_max_steps,
         )
@@ -84,6 +87,7 @@ class Container:
         return errors
 
     def stop(self) -> None:
+        self.github.cancel()
         self.store.stop()
         self.requirements.stop()
         self.evaluations.stop()

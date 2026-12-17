@@ -15,12 +15,19 @@ from sqlalchemy.orm import Session
 from aep.config import Settings
 from aep.database.models import AgentRun, Approval, Project, Workflow, utcnow
 from aep.database.session import Database
-from aep.domain.errors import AepError, ConflictError, InvalidInputError, NotFoundError, OperationCancelled
+from aep.domain.errors import (
+    AepError,
+    ApprovalRequired,
+    ConflictError,
+    InvalidInputError,
+    NotFoundError,
+    OperationCancelled,
+)
 from aep.domain.states import ACTIVE_WORKFLOW, WorkflowStatus, check_workflow_transition
 from aep.git_integration.repository import GitRepository
 from aep.observability.events import EventLog, Scope
 from aep.orchestration.graph import STAGES, Node, build_graph
-from aep.orchestration.services import ApprovalRequired, PlanRejected, Services, State
+from aep.orchestration.services import PlanRejected, Services, State
 
 log = logging.getLogger(__name__)
 W = WorkflowStatus

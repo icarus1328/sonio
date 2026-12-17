@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { Suspense } from "react";
+import { DeleteProject } from "@/components/DeleteProject";
 import { NewWork } from "@/components/NewWork";
 import { HealthStrip, Instruments } from "@/components/SystemPanel";
 import { Empty, ErrorNote, Section, Status } from "@/components/ui";
@@ -25,7 +26,7 @@ function timing(project: Project, now: number): string {
 
 export default function CommandCentre() {
   const { events, version, connected } = useEvents();
-  const { data, error } = useApi<Project[]>("/projects", version);
+  const { data, error, reload } = useApi<Project[]>("/projects", version);
   const now = useNow(data?.some((p) => p.latest_workflow?.status === "RUNNING") ?? false);
   return (
     <div className="stack wide">
@@ -43,7 +44,7 @@ export default function CommandCentre() {
           {data && data.length > 0 && (
             <ul className="list" tabIndex={0} aria-label="Projects">
               {data.map((p) => (
-                <li key={p.id}>
+                <li key={p.id} className="with-action">
                   <Link className="item" href={`/projects/${p.id}`}>
                     <span className="row spread">
                       <strong className="wrap">{p.name}</strong>
@@ -52,6 +53,7 @@ export default function CommandCentre() {
                     <span className="muted small clip">{p.latest_workflow?.request ?? p.objective}</span>
                     <span className="muted small num">{timing(p, now)}</span>
                   </Link>
+                  <DeleteProject project={p} onDone={reload} />
                 </li>
               ))}
             </ul>

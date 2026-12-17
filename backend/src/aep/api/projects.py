@@ -1,4 +1,4 @@
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter
 from pydantic import BaseModel, Field
@@ -21,11 +21,12 @@ class ProjectIn(BaseModel):
     name: str = Field(min_length=1, max_length=100)
     objective: str = Field("", max_length=20_000)
     sources: list[SourceIn] = []
+    language: Literal["python", "javascript", "typescript"] | None = None  # None lets the request decide
 
 
 class ProjectSettings(BaseModel):
     require_plan_approval: bool | None = None
-    one_agent: bool | None = None
+    team: bool | None = None  # always several agents, also for small work
 
 
 @router.get("")
@@ -39,7 +40,8 @@ def list_projects(c: ContainerDep) -> list[dict[str, Any]]:
 
 @router.post("", status_code=201)
 def create_project(body: ProjectIn, c: ContainerDep) -> dict[str, Any]:
-    return as_dict(c.projects.create(body.name, body.objective, [(s.location, s.folder) for s in body.sources]))
+    sources = [(s.location, s.folder) for s in body.sources]
+    return as_dict(c.projects.create(body.name, body.objective, sources, body.language))
 
 
 @router.get("/{project_id}")
@@ -55,8 +57,8 @@ def get_project(project_id: str, c: ContainerDep) -> dict[str, Any]:
 
 
 @router.delete("/{project_id}", status_code=204)
-def archive_project(project_id: str, c: ContainerDep) -> None:
-    c.projects.archive(project_id)
+def delete_project(project_id: str, c: ContainerDep) -> None:
+    c.projects.delete(project_id)
 
 
 @router.patch("/{project_id}/settings")

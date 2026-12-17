@@ -5,8 +5,8 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-_SECRET_NAME = re.compile(r"(password|passwd|secret|api_?key|token|private_?key)", re.IGNORECASE)
-_KEY_MATERIAL = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----|\bAKIA[0-9A-Z]{16}\b|\bghp_[A-Za-z0-9]{36}\b")
+SECRET_NAME = re.compile(r"(password|passwd|secret|api_?key|token|private_?key)", re.IGNORECASE)
+KEY_MATERIAL = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----|\bAKIA[0-9A-Z]{16}\b|\bghp_[A-Za-z0-9]{36}\b")
 
 
 @dataclass(frozen=True)
@@ -26,7 +26,7 @@ def scan_python(workspace: Path, files: list[str]) -> list[StaticFinding]:
             continue
         text = path.read_text("utf-8", errors="replace")
         for number, line in enumerate(text.splitlines(), 1):
-            if _KEY_MATERIAL.search(line):
+            if KEY_MATERIAL.search(line):
                 findings.append(
                     StaticFinding("critical", "security", file, number, "A real credential is in the code.")
                 )
@@ -45,7 +45,7 @@ def _check(node: ast.AST, file: str) -> StaticFinding | None:
 
     if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
         names = [t.id for t in node.targets if isinstance(t, ast.Name)]
-        if any(_SECRET_NAME.search(n) for n in names) and len(node.value.value) >= 8 and " " not in node.value.value:
+        if any(SECRET_NAME.search(n) for n in names) and len(node.value.value) >= 8 and " " not in node.value.value:
             return found("medium", f"{names[0]} looks like a hardcoded credential. Read it from the environment.")
     if not isinstance(node, ast.Call):
         return None

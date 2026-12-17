@@ -71,6 +71,10 @@ class ModelOutputError(AepError):
     http_status = 502
 
 
+class ApprovalRequired(Exception):
+    """Stops a workflow before the current step takes effect, until the developer decides."""
+
+
 class OperationCancelled(AepError):
     code = "cancelled"
     http_status = 409

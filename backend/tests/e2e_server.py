@@ -76,6 +76,7 @@ def main() -> None:
             uploads_dir=Path(folder) / "uploads",
             secrets_dir=Path(folder) / "secrets",
             simple_plan_modules=0,  # the script contains a plan
+            main_agent_modules=0,  # and the answers of the whole team
             frontend_origins=["http://127.0.0.1:3401"],
         )
         container = Container(settings, {"scripted": provider})

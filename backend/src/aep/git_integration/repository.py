@@ -56,8 +56,8 @@ def _explain(address: str, branch: str | None, problem: str) -> str:
         return f"{address} has no branch '{branch}'."
     if "not found" in lower or "authentication" in lower or "could not read username" in lower or "403" in lower:
         return (
-            f"{address} was not found. Check the link. If the repository is private, sign in once by cloning it in a "
-            "terminal on this computer; the platform then uses the same sign-in."
+            f"{address} was not found. Check the link. If the repository is private, connect a GitHub account "
+            "that can read it in Protocols."
         )
     if "could not resolve host" in lower or "failed to connect" in lower or "timed out" in lower:
         return f"GitHub could not be reached to download {address}. Check the internet connection."
@@ -86,12 +86,15 @@ class GitRepository:
         return repo
 
     @staticmethod
-    def download(address: str, branch: str | None, target: Path) -> "GitRepository":
-        """Clone a repository from GitHub, without submodules and without a way to push back by accident."""
+    def download(address: str, branch: str | None, target: Path, access: str | None = None) -> "GitRepository":
+        """Clone a repository from GitHub, without submodules and without a way to push back by accident.
+
+        `access` is the same address with the account to use.
+        """
         chosen = ["--branch", branch] if branch else []
         options = ["-q", "--single-branch", "--no-tags", *chosen]
         try:
-            run_git(target.parent, *_REMOTE, "clone", *options, "--", address, str(target), timeout=1800)
+            run_git(target.parent, *_REMOTE, "clone", *options, "--", access or address, str(target), timeout=1800)
         except subprocess.TimeoutExpired as exc:
             raise GitError(f"Downloading {address} took longer than 30 minutes.") from exc
         except GitError as exc:
