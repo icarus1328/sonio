@@ -34,6 +34,7 @@ from aep.domain.states import ACTIVE_WORKFLOW
 from aep.git_integration.repository import GitRepository
 from aep.orchestration.dialogue import tell
 from aep.orchestration.proof import render_proof
+from aep.orchestration.services import spent
 
 router = APIRouter(tags=["workflows"])
 
@@ -105,6 +106,7 @@ def get_workflow(workflow_id: str, c: ContainerDep) -> dict[str, Any]:
         deliverable = s.scalar(select(Deliverable).where(Deliverable.workflow_id == workflow_id))
         result["deliverable"] = as_dict(deliverable) if deliverable else None
     result["picture"] = False
+    result["spent"] = spent(c.db, c.models, workflow_id)
     return result
 
 

@@ -14,9 +14,11 @@ from aep.git_integration.repository import GitRepository
 from aep.model_runtime.types import ToolSpec
 from aep.testing.python_toolchain import python_syntax_problem
 
-_MAX_READ_CHARS = 16_000
+_MAX_READ_CHARS = 60_000
+_READ_LINES = 600
+_MAX_FILES = 300
 _MAX_WRITE_CHARS = 200_000
-_MAX_MATCHES = 40
+_MAX_MATCHES = 60
 _MAX_EARLY_FINISHES = 2
 
 
@@ -32,15 +34,30 @@ def _spec(name: str, description: str, optional: tuple[str, ...] = (), **propert
 SPECS = {
     s.name: s
     for s in [
-        _spec("list_files", "List all files in the project."),
-        _spec("read_file", "Read a text file.", path="File path from the project root"),
         _spec(
-            "find_affected",
-            "Show which other files and tests use a file, directly or through others. Ask before you change something "
-            "that exists.",
-            path="File path from the project root",
+            "find_files",
+            "List files of the project whose path fits a pattern, the newest first. Leave the pattern out for all.",
+            optional=("pattern",),
+            pattern="A pattern such as src/**/*.ts or *.md. ** also goes through folders",
         ),
-        _spec("search_text", "Find lines containing some text, in all files.", text="Text to find, not a pattern"),
+        _spec(
+            "read_file",
+            "Read a text file. Every line comes with its number. Long files come in parts: ask for the next one.",
+            optional=("start", "lines"),
+            path="File path from the project root",
+            start="The first line to read. Default 1",
+            lines="How many lines to read. Default 600",
+        ),
+        _spec(
+            "search",
+            "Find lines that fit a regular expression, in the files of the project. Each match comes with its file "
+            "and line number.",
+            optional=("files", "ignore_case", "limit"),
+            pattern="A regular expression, as in Python. Escape characters such as ( and . to find them as they are",
+            files="Only look in files whose path fits this pattern, such as src/**/*.py",
+            ignore_case="true to ignore the difference between capital and small letters",
+            limit="The most matches to return. Default 60",
+        ),
         _spec(
             "write_file",
             "Create a file or replace its whole content.",
@@ -56,31 +73,16 @@ SPECS = {
         ),
         _spec(
             "delete_file",
-            "Delete a file that was created in this task and is not needed. Older files cannot be deleted.",
+            "Delete a file of the project.",
             path="File path from the project root",
         ),
         _spec(
-            "run_command",
-            "Run one command in the project and return its output and exit code, for example to start the program as "
-            "its user would, to install packages, or to run one test file. Any program of this computer can be used, "
-            "in the command prompt of Windows, so && and > work. Python and JavaScript projects run in a copy: "
-            "only packages installed with `pip install <name>` or `npm install <name>` stay, so change files with "
-            "the other tools. In projects with a sonio.json, files that a command makes stay. Nothing outside the "
-            "project can be changed. It ends after 2 minutes, unless you allow more. Do not start "
-            "servers that never end.",
-            optional=("folder", "seconds"),
-            command="The command line",
-            seconds="How long it may take, at most 900, for long downloads and builds",
-            folder="Folder of the project to run it in. Leave it out for the project root",
-        ),
-        _spec(
             "run_script",
-            "Run a short script in the project's language and return what it prints. Use it to calculate expected "
-            "values and to see what code really does, instead of working things out in your head. It runs in a "
-            "temporary copy of the project: changes it makes to files are discarded.",
+            "Run a short Python script and return what it prints. Use it to calculate expected values and to see what "
+            "code really does, instead of working things out in your head. It runs in a temporary copy of the "
+            "project: changes it makes to files are discarded.",
             code="The script, as if it were a file in the project root. Print what you want to know",
         ),
-        _spec("run_tests", "Build the project and run its tests. Returns the real output."),
         _spec("finish", "Report that the task is done.", summary="What you did, in one or two sentences"),
     ]
 }
@@ -96,6 +98,13 @@ def _renamed(spec: ToolSpec, arguments: dict[str, Any]) -> dict[str, Any]:
     if len(missing) == 1 and len(unknown) == 1:
         return {missing[0] if k == unknown[0] else k: v for k, v in arguments.items()}
     return arguments
+
+
+def _glob(pattern: str) -> re.Pattern[str]:
+    """A pattern for paths with forward slashes: * stays in a folder, ** goes through folders."""
+    parts = re.split(r"(\*\*/|\*\*|\*|\?)", pattern)
+    found = {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]"}
+    return re.compile("".join(found.get(p, re.escape(p)) for p in parts))
 
 
 @dataclass(frozen=True)
@@ -146,7 +155,7 @@ class Toolbox:
 
     @property
     def specs(self) -> list[ToolSpec]:
-        own = [spec for name, spec in SPECS.items() if name in self._permissions.tools]
+        own = [s for n, s in SPECS.items() if n in self._permissions.tools and n not in self._extra]
         return [*own, *(spec for spec, _ in self._extra.values())]
 
     def execute(self, name: str, arguments: dict[str, Any]) -> ToolResult:
@@ -181,39 +190,74 @@ class Toolbox:
     def _relative(self, target: Path) -> str:
         return target.relative_to(Path(self._workspace).resolve()).as_posix()
 
-    def _list_files(self) -> ToolResult:
+    def _fitting(self, pattern: str) -> list[str]:
+        """Files whose path fits a pattern. A pattern without a folder is looked for in every folder."""
         files = self._files()
-        more = f"\n... and {len(files) - 400} more" if len(files) > 400 else ""
-        return ToolResult(True, "\n".join(files[:400]) + more if files else "The project has no files.")
+        if not pattern.strip():
+            return files
+        wanted = pattern.strip().replace("\\", "/").lstrip("./")
+        expression = _glob(wanted if "/" in wanted else f"**/{wanted}")
+        return [f for f in files if expression.fullmatch(f)]
 
-    def _read_file(self, path: str) -> ToolResult:
+    def _find_files(self, pattern: str = "") -> ToolResult:
+        found = self._fitting(pattern)
+        if not found:
+            return ToolResult(True, "No file fits." if pattern.strip() else "The project has no files.")
+
+        def changed(file: str) -> float:
+            try:
+                return (self._workspace / file).stat().st_mtime
+            except OSError:
+                return 0.0
+
+        found.sort(key=changed, reverse=True)
+        more = f"\n... and {len(found) - _MAX_FILES} more. Use a narrower pattern." if len(found) > _MAX_FILES else ""
+        return ToolResult(True, "\n".join(found[:_MAX_FILES]) + more)
+
+    def _read_file(self, path: str, start: str = "1", lines: str = "") -> ToolResult:
         target = resolve_in_workspace(self._workspace, path)
         if not target.is_file():
-            return ToolResult(False, f"{path} does not exist.")
-        text = target.read_text("utf-8")
-        if len(text) > _MAX_READ_CHARS:
-            text = f"{text[:_MAX_READ_CHARS]}\n... [file continues, {len(text)} characters in total]"
-        return ToolResult(True, text or "(the file is empty)")
+            return ToolResult(False, f"{path} does not exist. Use find_files to see what is there.")
+        try:
+            first, count = max(int(start or 1), 1), max(int(lines or _READ_LINES), 1)
+        except ValueError:
+            return ToolResult(False, "start and lines are whole numbers.")
+        text = target.read_text("utf-8", errors="replace").splitlines()
+        if not text:
+            return ToolResult(True, "(the file is empty)")
+        if first > len(text):
+            return ToolResult(False, f"{path} has only {len(text)} lines.")
+        shown, size = [], 0
+        for number, line in enumerate(text[first - 1 : first - 1 + count], first):
+            line = line if len(line) <= 1000 else f"{line[:1000]} ... [line cut, {len(line)} characters]"
+            size += len(line) + 8
+            if size > _MAX_READ_CHARS:
+                break
+            shown.append(f"{number:>5}\t{line}")
+        last = first + len(shown) - 1
+        rest = f"\n[lines {first} to {last} of {len(text)}. Read on with start={last + 1}]" if last < len(text) else ""
+        return ToolResult(True, "\n".join(shown) + rest)
 
-    def _find_affected(self, path: str) -> ToolResult:
-        target = resolve_in_workspace(self._workspace, path)
-        if not target.is_file():
-            return ToolResult(False, f"{path} does not exist.")
-        return self._actions.affected(self._relative(target))
-
-    def _search_text(self, text: str) -> ToolResult:
-        if not text.strip():
-            return ToolResult(False, "The search text is empty.")
-        matches = []
-        for file in self._files():
+    def _search(self, pattern: str, files: str = "", ignore_case: str = "", limit: str = "") -> ToolResult:
+        try:
+            expression = re.compile(pattern, re.IGNORECASE if ignore_case.strip().lower() == "true" else 0)
+            most = min(max(int(limit or _MAX_MATCHES), 1), 500)
+        except (re.error, ValueError) as exc:
+            return ToolResult(False, f"The pattern or the limit is not valid: {exc}")
+        matches: list[str] = []
+        for file in self._fitting(files):
             path = self._workspace / file
-            if path.stat().st_size > 1_000_000:
-                continue
-            for number, line in enumerate(path.read_text("utf-8", errors="replace").splitlines(), 1):
-                if text in line:
+            try:
+                if path.stat().st_size > 2_000_000:
+                    continue
+                content = path.read_text("utf-8")
+            except (OSError, UnicodeError):
+                continue  # not a text file
+            for number, line in enumerate(content.splitlines(), 1):
+                if expression.search(line):
                     matches.append(f"{file}:{number}: {line.strip()[:200]}")
-                    if len(matches) >= _MAX_MATCHES:
-                        return ToolResult(True, "\n".join([*matches, "... more matches omitted"]))
+                    if len(matches) >= most:
+                        return ToolResult(True, "\n".join([*matches, f"... stopped after {most} matches"]))
         return ToolResult(True, "\n".join(matches) or "No matches.")
 
     def _check_write(self, path: str) -> tuple[Path, str]:
@@ -248,8 +292,6 @@ class Toolbox:
         target, relative = self._check_write(path)
         if not target.is_file():
             return ToolResult(False, f"{relative} does not exist.")
-        if not self._actions.is_new(relative):
-            return ToolResult(False, f"{relative} is older than this task and cannot be deleted.")
         target.unlink()
         self._unchanged_result = None
         return ToolResult(True, f"Deleted {relative}.")

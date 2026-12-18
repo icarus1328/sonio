@@ -118,8 +118,16 @@ class AgentSession:
             reasoning_effort=self._effort,
         )
 
-    def work(self, prompt: str, toolbox: Tools, *, max_steps: int, temperature: float | None = None) -> str:
-        """Let the agent use tools until it finishes. Its claim to be finished is not verification."""
+    def work(
+        self,
+        prompt: str,
+        toolbox: Tools,
+        *,
+        max_steps: int | None = None,
+        temperature: float | None = None,
+        before_call: Callable[[], None] = lambda: None,
+    ) -> str:
+        """Let the agent use tools until it finishes. `before_call` can stop it, when a budget is used up."""
         messages = [self._system(tools=True), Message("user", prompt)]
         self._write_transcript("prompt", messages=[m.__dict__ for m in messages])
         budget = self.model.context_length - self.model.max_output_tokens
@@ -130,6 +138,7 @@ class AgentSession:
             nonlocal effort
             if said := self._said_meanwhile():
                 conversation.append(Message("user", said))
+            before_call()
             result = self._runner.gateway.chat(
                 self.model,
                 conversation,

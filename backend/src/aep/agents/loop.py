@@ -1,5 +1,6 @@
 """The tool-use loop: independent of where it is recorded, so agents and model evaluation share it."""
 
+import itertools
 import json
 import re
 from collections.abc import Callable
@@ -23,13 +24,17 @@ def run_tool_loop(
     chat: Callable[[list[Message]], ChatResult],
     execute: Callable[[ToolInvocation], ToolResult],
     tool_names: set[str],
-    max_steps: int,
+    max_steps: int | None,
     budget_tokens: int,
 ) -> str:
-    """Alternate between the model and its tools until it finishes. Returns its summary."""
+    """Alternate between the model and its tools until it finishes. Returns its summary.
+
+    Without `max_steps` nothing here ends the work: the budget of the developer does, and an agent that repeats itself
+    is stopped.
+    """
     seen: dict[str, int] = {}
     silent = 0
-    for step in range(max_steps):
+    for step in range(max_steps) if max_steps else itertools.count():
         fit_context(messages, budget_tokens)
         result = chat(messages)
         calls = result.tool_calls or parse_text_calls(result.content, tool_names)
@@ -45,7 +50,7 @@ def run_tool_loop(
         silent = 0
         said = result.content if result.tool_calls else ""
         messages.append(Message("assistant", said, tool_calls=calls, thinking=result.thinking, state=result.state))
-        left = max_steps - step - 1
+        left = max_steps - step - 1 if max_steps else -1
         for call in calls:
             outcome = execute(call)
             if outcome.finished:
@@ -61,7 +66,7 @@ def run_tool_loop(
             if left == 2 and call is calls[-1]:
                 text += "\n(Only 2 steps are left. Call finish now with what you have.)"
             messages.append(Message("tool", text, tool_name=call.name, tool_call_id=call.id))
-    raise AgentStalledError(f"The agent did not finish within {max_steps} steps.")
+    raise AgentStalledError(f"The agent did not finish within {max_steps} steps.")  # only with a limit
 
 
 def fit_context(messages: list[Message], budget_tokens: int) -> None:

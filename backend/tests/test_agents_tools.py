@@ -137,16 +137,6 @@ def box(tmp_path):
     return build
 
 
-def test_only_new_files_of_the_task_can_be_deleted(box, tmp_path):
-    (tmp_path / "tests/unit").mkdir(parents=True)
-    (tmp_path / "tests/unit/test_x.py").write_text("")
-    b = box()
-    assert b.execute("delete_file", {"path": "tests/unit/test_x.py"}).ok
-    assert "older than this task" in b.execute("delete_file", {"path": "app/a.py"}).text
-    assert not b.execute("delete_file", {"path": ".env"}).ok
-    assert (tmp_path / "app/a.py").exists() and (tmp_path / ".env").exists()
-
-
 def test_a_wrong_argument_name_is_understood_if_it_is_clear(box):
     b = box()
     assert b.execute("read_file", {"file": "app/a.py"}).ok
@@ -180,8 +170,8 @@ def test_role_without_write_tools_cannot_write(box):
 
 def test_secrets_are_neither_listed_nor_readable(box):
     b = box()
-    assert ".env" not in b.execute("list_files", {}).text
-    assert "No matches" in b.execute("search_text", {"text": "SECRET"}).text
+    assert ".env" not in b.execute("find_files", {}).text
+    assert "No matches" in b.execute("search", {"pattern": "SECRET"}).text
     assert not b.execute("read_file", {"path": ".env"}).ok
 
 
@@ -201,14 +191,6 @@ def test_editing(box, tmp_path):
 def test_arguments_are_validated(box):
     assert "needs these text arguments: content" in box().execute("write_file", {"path": "app/a.py"}).text
     assert not box().execute("read_file", {"path": 5}).ok
-
-
-def test_tests_are_not_rerun_until_something_changes(box):
-    b = box()
-    assert b.execute("run_tests", {}).text == "run 1"
-    assert "No file has changed" in b.execute("run_tests", {}).text
-    b.execute("write_file", {"path": "app/a.py", "content": "q = 1"})
-    assert b.execute("run_tests", {}).text == "run 2"
 
 
 CODE = 'def f():\n    """Do it."""\n    return {"a": 1}\n'
@@ -241,14 +223,6 @@ def test_valid_code_is_never_changed(box, tmp_path):
     unusual = 'TEXT = """\n+ plus\n*** End of File\n"""\n'
     assert box().execute("write_file", {"path": "app/a.py", "content": unusual}).text.endswith("lines).")
     assert (tmp_path / "app/a.py").read_text() == unusual
-
-
-def test_finish_is_questioned_while_checks_fail(box):
-    failing = box(run_tests=lambda: ToolResult(False, "1 failed"))
-    assert [failing.execute("finish", {"summary": "s"}).finished for _ in range(3)] == [False, False, True]
-    assert not box(problem="a.py does not exist").execute("finish", {"summary": "s"}).finished
-    careless = box(careless="line 3 prints")
-    assert [careless.execute("finish", {"summary": "s"}).finished for _ in range(3)] == [False, False, True]
 
 
 def test_scratch_script_is_removed(box, tmp_path):

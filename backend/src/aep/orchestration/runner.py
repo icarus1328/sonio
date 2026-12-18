@@ -18,6 +18,7 @@ from aep.database.session import Database
 from aep.domain.errors import (
     AepError,
     ApprovalRequired,
+    BudgetUsedUp,
     ConflictError,
     InvalidInputError,
     NotFoundError,
@@ -361,6 +362,8 @@ class WorkflowRunner:
             return W.COMPLETED, "Workflow completed"
         except _Paused:
             return W.PAUSED, "Workflow paused"
+        except BudgetUsedUp as exc:
+            return W.PAUSED, exc.message
         except ApprovalRequired as exc:
             return W.AWAITING_APPROVAL, f"Waiting for approval: {exc}"
         except PlanRejected:

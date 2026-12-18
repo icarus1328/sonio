@@ -13,7 +13,7 @@ import json
 import re
 import threading
 from collections import defaultdict
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import replace
@@ -27,6 +27,7 @@ from aep.agents.runner import AgentSession
 from aep.agents.skills import Activity, activity_of
 from aep.database.models import (
     AcceptanceCriterion,
+    AgentRun,
     ChangeSet,
     CommandRun,
     Deliverable,
@@ -37,16 +38,17 @@ from aep.database.models import (
     Task,
     Workflow,
 )
-from aep.domain.errors import AepError, ConflictError, DegenerateOutputError, OperationCancelled
+from aep.domain.errors import AepError, BudgetUsedUp, ConflictError, DegenerateOutputError, OperationCancelled
 from aep.domain.states import TaskState, Verdict
 from aep.git_integration.repository import GitRepository
 from aep.model_runtime.types import ToolSpec
 from aep.orchestration.context import RunContext, render_files, render_tree
 from aep.orchestration.places import Places
 from aep.orchestration.report import render_report
-from aep.orchestration.services import Services, State
+from aep.orchestration.services import Services, State, spent
 from aep.testing.any_toolchain import MANIFEST
-from aep.tools.commands import for_windows
+from aep.tools.extras import agent_tools
+from aep.tools.shell import AgentShell
 from aep.tools.toolbox import Actions, Extra, Permissions, Toolbox, ToolResult
 
 S = TaskState
@@ -79,6 +81,19 @@ _TASKS = ToolSpec(
             }
         },
         "required": ["tasks"],
+    },
+)
+_JUDGE = ToolSpec(
+    "judge",
+    "Record your judgement of one acceptance criterion, when you have checked it. Call it once for every criterion.",
+    {
+        "type": "object",
+        "properties": {
+            "criterion": {"type": "integer", "description": "The number of the criterion"},
+            "confirmed": {"type": "boolean", "description": "true only if you saw it work in this session"},
+            "evidence": {"type": "string", "description": "What you ran and what came out"},
+        },
+        "required": ["criterion", "confirmed", "evidence"],
     },
 )
 _CRITERIA = ToolSpec(
@@ -150,8 +165,9 @@ class LeadNodes:
         for attempt in range(self._s.max_repair_attempts + 1):
             ctx.repo.commit_all("Work that was not committed before the verification")
             criteria = self._s.requirements(ctx)[1]
-            report = self._ask_verifier(ctx, criteria, found)
-            found = read_verification(report, [c.number for c in criteria])
+            report, judged = self._ask_verifier(ctx, criteria, found)
+            # What it recorded with its tool counts. Its words are read only for what it did not record.
+            found = {**read_verification(report, [c.number for c in criteria]), **judged}
             missing = [c for c in criteria if not found[c.number][0]]
             unhappy = bool(missing) or (not criteria and "not confirmed" in report.lower())
             if not unhappy or attempt == self._s.max_repair_attempts:
@@ -276,8 +292,7 @@ class LeadNodes:
                 _TASKS.name: (_TASKS, lambda given: self._hand_out(ctx, given)),
                 _CRITERIA.name: (_CRITERIA, lambda given: self._set_criteria(ctx, given)),
             }
-            toolbox = self._toolbox(ctx, agent, None, extra)
-            agent.summary = self._work(agent, prompt, toolbox, 4 * self._s.agent_max_steps)
+            agent.summary = self._work(ctx, agent, prompt, None, extra)
         ctx.repo.commit_all(purpose)
 
     def _brief(self, ctx: RunContext) -> str:
@@ -439,7 +454,7 @@ class LeadNodes:
                     "When you are done, call finish and report what you did, what others have to know to use it, and "
                     "what you could not do."
                 )
-                report = agent.summary = self._work(agent, prompt, self._toolbox(own, agent, task.id), None)
+                report = agent.summary = self._work(own, agent, prompt, task.id)
             return f"{report}\n{self._merge(own, task)}".strip()
         except AepError as exc:
             if not isinstance(exc, OperationCancelled):
@@ -510,8 +525,31 @@ class LeadNodes:
 
     def _ask_verifier(
         self, ctx: RunContext, criteria: list[AcceptanceCriterion], before: dict[int, tuple[bool, str]]
-    ) -> str:
+    ) -> tuple[str, dict[int, tuple[bool, str]]]:
+        """Its report, and what it recorded for single criteria."""
         listed = "\n".join(f"AC {c.number}: {c.statement}" for c in criteria)
+        numbers = {c.number for c in criteria}
+        judged: dict[int, tuple[bool, str]] = {}
+
+        def judge(given: dict[str, Any]) -> ToolResult:
+            try:
+                number = int(given.get("criterion"))  # type: ignore[arg-type]
+            except (TypeError, ValueError):
+                number = 0
+            if number not in numbers:
+                return ToolResult(
+                    False, f"There is no criterion {given.get('criterion')}. They are: {sorted(numbers)}."
+                )
+            confirmed = given.get("confirmed")
+            if isinstance(confirmed, str):
+                confirmed = confirmed.strip().lower() == "true"
+            evidence = str(given.get("evidence") or "").strip()
+            if not evidence:
+                return ToolResult(False, "Say what you ran and what came out.")
+            judged[number] = (bool(confirmed), evidence[:1500])
+            left = sorted(numbers - judged.keys())
+            return ToolResult(True, f"Recorded. Still to judge: {left}." if left else "Recorded. All are judged.")
+
         earlier = ""
         if open_ := [f"AC {n}: {text}" for n, (ok, text) in sorted(before.items()) if not ok]:
             earlier = (
@@ -520,10 +558,9 @@ class LeadNodes:
         if criteria:
             form = (
                 f"Check every acceptance criterion against what really happens:\n{listed}\n\n"
-                "When you have checked them all, call finish. Its summary has one line for each criterion, exactly in "
-                "one of these two forms:\n"
-                "AC <number>: confirmed - <what you ran and what you saw>\n"
-                "AC <number>: not confirmed - <the command, what came out, and what should have come out>"
+                "Record your judgement of each one with the tool judge, as soon as you have checked it: confirmed "
+                "only if you saw it work, and with what you ran and what came out. When all are judged, call finish "
+                "with a short summary."
             )
         else:
             form = (
@@ -541,34 +578,56 @@ class LeadNodes:
                 f"{render_files(ctx.workspace, shown, 6000)}\n\n{earlier}"
                 f"Verify this software. Build it, start it, use it and run its tests yourself. {form}"
             )
-            agent.summary = self._work(agent, prompt, self._toolbox(ctx, agent, None), 2 * self._s.agent_max_steps)
-            return agent.summary
+            extra: Extra = {_JUDGE.name: (_JUDGE, judge)} if criteria else {}
+            agent.summary = self._work(ctx, agent, prompt, None, extra)
+            return agent.summary, judged
 
     # Tools
 
-    def _work(self, agent: AgentSession, prompt: str, toolbox: Toolbox, steps: int | None) -> str:
-        try:
-            return agent.work(prompt, toolbox, max_steps=steps or self._s.agent_max_steps)
-        except (AgentStalledError, DegenerateOutputError) as exc:
-            self._s.events.emit("agent.stalled", exc.message, agent.scope, level="warning")
-            return f"Stopped early: {exc.message}"
-
-    def _toolbox(
-        self, ctx: RunContext, agent: AgentSession, task_id: str | None, extra: Extra | None = None
-    ) -> Toolbox:
-        """Files of the project, and commands that run in a place that is closed off from the computer."""
+    def _work(
+        self, ctx: RunContext, agent: AgentSession, prompt: str, task_id: str | None, extra: Extra | None = None
+    ) -> str:
+        """Let an agent work with its tools until it says that it is done. Nothing here counts its steps."""
         writes = "write_file" in agent.definition.tools
         permissions = Permissions(frozenset(agent.definition.tools), ("**",) if writes else ())
+        keep = permissions.may_write if writes else None
+        shell = AgentShell(self._s.broker, ctx.workspace, ctx.scope(task_id), ctx.cancelled, agent.run_id, keep)
 
-        def run_command(command: str, folder: str, seconds: float) -> ToolResult:
-            keep: Callable[[str], bool] | None = permissions.may_write if writes else None
-            return self._s.verifier.command(ctx, for_windows(command), folder, task_id, seconds, keep)
+        def save_todo(items: list[dict[str, str]]) -> None:
+            with self._s.db.session() as s:
+                s.get_one(AgentRun, agent.run_id).todo = items
+            self._s.events.emit("agent.todo", "The todo list changed", agent.scope, items=items)
 
         actions = Actions(
             run_tests=lambda: ToolResult(False, "Run the tests of the project with run_command."),
             run_script=lambda name: self._s.verifier.script(ctx, name, task_id),
-            run_command=run_command,
             syntax_problem=lambda path, content: None,  # what an agent writes is its own affair
             is_new=lambda path: ctx.repo.committed_text(path) is None,
         )
-        return Toolbox(ctx.workspace, permissions, actions, extra)
+        tools = {**agent_tools(shell, save_todo, "run_command" in agent.definition.tools), **(extra or {})}
+        toolbox = Toolbox(ctx.workspace, permissions, actions, tools)
+        try:
+            return agent.work(prompt, toolbox, before_call=lambda: self._check_budget(ctx))
+        except (AgentStalledError, DegenerateOutputError) as exc:
+            self._s.events.emit("agent.stalled", exc.message, agent.scope, level="warning")
+            return f"Stopped early: {exc.message}"
+        finally:
+            shell.close()  # a server that it started must not outlive it
+
+    def _check_budget(self, ctx: RunContext) -> None:
+        """Stop before the next model call if the developer's budget for this piece of work is used up."""
+        settings = self._s.projects.get(ctx.project.id).settings  # read anew: the developer may have raised it
+        money, minutes = settings.get("budget_usd"), settings.get("budget_minutes")
+        if not money and not minutes:
+            return
+        used = spent(self._s.db, self._s.agents.gateway.registry, ctx.workflow.id)
+        if money and used["usd"] >= float(money):
+            raise BudgetUsedUp(
+                f"The budget of ${float(money):.2f} for this work is used up (${used['usd']:.2f}). Raise it in the "
+                "settings of the project and choose Resume, or cancel the work."
+            )
+        if minutes and used["minutes"] >= float(minutes):
+            raise BudgetUsedUp(
+                f"The {float(minutes):.0f} minutes for this work are used up. Raise the limit in the settings of the "
+                "project and choose Resume, or cancel the work."
+            )

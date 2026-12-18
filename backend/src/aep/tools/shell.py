@@ -1,0 +1,276 @@
+"""The shell of one agent: commands whose folder and environment carry over, and programs that keep running.
+
+Every command is a new process in the sandbox of the project, because that is what the isolation offers. What an agent
+expects of a shell is kept between them: the folder it changed to and the variables it set. A program in the background,
+such as a server under test, runs until the agent stops it or its work ends, and the agent reads its output meanwhile.
+"""
+
+import contextlib
+import re
+import threading
+import time
+from collections.abc import Callable
+from contextlib import AbstractContextManager
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from aep.domain.errors import AepError, OperationCancelled, PolicyViolationError
+from aep.execution.broker import ExecutionBroker
+from aep.execution.policy import check_line
+from aep.observability.events import Scope
+from aep.tools.toolbox import ToolResult
+
+_OUTPUT = 12_000
+_VOLATILE = {"SONIO_RC", "ERRORLEVEL", "CMDCMDLINE", "RANDOM", "TIME", "DATE", "CD", "PROMPT", "SONIO_COMMAND", "_"}
+_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,30}")
+
+
+@dataclass
+class _Process:
+    command: str
+    log: Path
+    stop: threading.Event = field(default_factory=threading.Event)
+    thread: threading.Thread | None = None
+    ended: str | None = None  # how it ended, once it has
+    read: int = 0  # how much of its output the agent has seen
+
+
+def _lines(command: str) -> list[str]:
+    lines = [line for line in command.replace("\r\n", "\n").split("\n") if line.strip()]
+    if not lines:
+        raise PolicyViolationError("The command is empty.")
+    for line in lines:
+        check_line(line)
+    return lines
+
+
+def _env_of(file: Path) -> dict[str, str]:
+    if not file.is_file():
+        return {}
+    found = {}
+    for line in file.read_text("utf-8", errors="replace").lstrip("﻿").splitlines():
+        name, equals, value = line.partition("=")
+        if equals and name and not name.startswith("="):
+            found[name] = value
+    return found
+
+
+class AgentShell:
+    def __init__(
+        self,
+        broker: ExecutionBroker,
+        workspace: Path,
+        scope: Scope,
+        cancelled: Callable[[], bool],
+        key: str,
+        keep: Callable[[str], bool] | None,
+    ) -> None:
+        """`keep` says which files that a command made go into the project. Without it, none do."""
+        self._broker = broker
+        self._workspace = workspace
+        self._scope = scope
+        self._cancelled = cancelled
+        self._key = key
+        self._keep = keep
+        self._number = 0
+        self._folder = ""  # where the agent is, from the root of the project
+        self._variables: dict[str, str] = {}  # what it set
+        self._processes: dict[str, _Process] = {}
+        self._turn: AbstractContextManager[None] | None = None
+        self._lock = threading.Lock()
+
+    # One command
+
+    def run(self, command: str, shell: str = "cmd", seconds: float = 120) -> ToolResult:
+        try:
+            lines = _lines(command)
+        except PolicyViolationError as exc:
+            return ToolResult(False, exc.message)
+        place, root = self._place(), self._broker.sandbox(self._workspace).files
+        self._number += 1  # a new file each time: the last one can still be open for a moment
+        name = f"run-{self._number}.{'ps1' if shell == 'powershell' else 'cmd'}"
+        line = self._script(place / name, lines, shell, place, root)
+        for old in [*place.glob("run-*"), place / "before.env", place / "after.env", place / "after.cwd"]:
+            if old.name != name:
+                with contextlib.suppress(OSError):
+                    old.unlink(missing_ok=True)
+        result = self._broker.shell(
+            self._workspace,
+            line,
+            self._scope,
+            "command",
+            lasting=True,
+            keep=self._keep,
+            timeout_s=seconds,
+            cancelled=self._cancelled,
+            shown=command,
+            in_turn=self._turn is not None,
+        )
+        self._remember(place, root)
+        output = result.output(_OUTPUT).strip() or "(no output)"
+        where = f"\n(now in the folder {self._folder})" if self._folder else ""
+        if result.ok:
+            return ToolResult(True, output + where)
+        if result.outcome == "timed_out":
+            end = (
+                f"stopped after {seconds:.0f} seconds. Give more with `seconds`, or use start_process for a program "
+                "that keeps running, such as a server"
+            )
+        else:
+            end = f"exit code {result.exit_code}"
+        return ToolResult(False, f"{output}\n({end}){where}")
+
+    def _place(self) -> Path:
+        place = self._broker.sandbox(self._workspace).home / "sonio" / self._key
+        place.mkdir(parents=True, exist_ok=True)
+        return place
+
+    def _script(self, file: Path, lines: list[str], shell: str, place: Path, root: Path) -> str:
+        """Write the command as a script that restores what earlier commands left and records what this one leaves."""
+        # The command starts in the root of the project. A path from there needs no right to look at the folders
+        # above it, which code in a container does not have.
+        here = self._folder.replace("/", "\\")
+        if shell == "powershell":
+
+            def quoted(text: object) -> str:
+                return "'" + str(text).replace("'", "''") + "'"
+
+            names = 'Get-ChildItem Env: | ForEach-Object { "$($_.Name)=$($_.Value)" }'
+            save = f"{names} | Set-Content -Encoding UTF8 -LiteralPath "
+            text = [
+                *(f"$env:{name} = {quoted(value)}" for name, value in self._variables.items()),
+                *([f"Set-Location -LiteralPath {quoted(here)}"] if here else []),
+                save + quoted(place / "before.env"),
+                "$global:LASTEXITCODE = 0",
+                *lines,
+                "$sonioOk = $?",
+                "$sonioCode = if ($LASTEXITCODE) { $LASTEXITCODE } elseif ($sonioOk) { 0 } else { 1 }",
+                f"(Get-Location).Path | Set-Content -Encoding UTF8 -LiteralPath {quoted(place / 'after.cwd')}",
+                save + quoted(place / "after.env"),
+                "exit $sonioCode",
+            ]
+            file.write_text("\r\n".join(text) + "\r\n", "utf-8-sig")
+            return f'powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{file}"'
+        text = [
+            "@echo off",
+            *(f'set "{name}={value.replace("%", "%%")}"' for name, value in self._variables.items()),
+            *([f'cd "{here}"'] if here else []),
+            f'set > "{place}\\before.env"',
+            *lines,
+            "set SONIO_RC=%ERRORLEVEL%",
+            f'cd > "{place}\\after.cwd"',
+            f'set > "{place}\\after.env"',
+            "exit /b %SONIO_RC%",
+        ]
+        file.write_text("\r\n".join(text) + "\r\n", "mbcs", errors="replace")
+        return f'call "{file}"'
+
+    def _remember(self, place: Path, root: Path) -> None:
+        before, after = _env_of(place / "before.env"), _env_of(place / "after.env")
+        if not after:
+            return  # it was stopped or ended the shell itself: what it left is unknown
+        for name, value in after.items():
+            if before.get(name) != value and name.upper() not in _VOLATILE:
+                self._variables[name] = value
+        folder = (place / "after.cwd").read_text("utf-8", errors="replace").lstrip("﻿").strip()
+        with contextlib.suppress(ValueError):
+            self._folder = Path(folder).resolve().relative_to(root.resolve()).as_posix().strip(".")
+
+    # Programs that keep running
+
+    def start(self, name: str, command: str, shell: str = "cmd") -> ToolResult:
+        if not _NAME.fullmatch(name):
+            return ToolResult(False, "Give the program a short name of letters, digits, - and _.")
+        try:
+            lines = _lines(command)
+        except PolicyViolationError as exc:
+            return ToolResult(False, exc.message)
+        with self._lock:
+            old = self._processes.get(name)
+            if old and old.ended is None:
+                return ToolResult(False, f"{name} is running already. Stop it first, or choose another name.")
+            place, root = self._place(), self._broker.sandbox(self._workspace).files
+            log = place / f"{name}.log"
+            log.write_bytes(b"")
+            extension = "ps1" if shell == "powershell" else "cmd"
+            inner = self._script(place / f"{name}.{extension}", lines, shell, place, root)
+            outer = place / f"{name}-start.cmd"
+            outer.write_text(f'@echo off\r\n{inner} > "{log}" 2>&1\r\n', "mbcs", errors="replace")
+            process = self._processes[name] = _Process(command, log)
+            if self._turn is None:  # from now on this agent's commands run beside its programs
+                self._turn = self._broker.turn(self._workspace, self._cancelled)
+                self._turn.__enter__()
+                self._broker.sandbox(self._workspace).prepare()
+            process.thread = threading.Thread(
+                target=self._serve, args=(process, f'call "{outer}"'), daemon=True, name=f"process-{name}"
+            )
+            process.thread.start()
+        time.sleep(2)  # what it prints first, or that it ended at once
+        return self.read(name, started=True)
+
+    def _serve(self, process: _Process, line: str) -> None:
+        try:
+            result = self._broker.shell(
+                self._workspace,
+                line,
+                self._scope,
+                "process",
+                lasting=True,
+                cancelled=lambda: process.stop.is_set() or self._cancelled(),
+                shown=process.command,
+                in_turn=True,
+                forever=True,
+            )
+            process.ended = (
+                "It was stopped." if process.stop.is_set() else f"It ended with exit code {result.exit_code}."
+            )
+        except OperationCancelled:
+            process.ended = "It was stopped."
+        except AepError as exc:
+            process.ended = f"It could not run: {exc.message}"
+        except Exception as exc:  # noqa: BLE001 - the agent has to learn that its program is gone
+            process.ended = f"It could not run: {type(exc).__name__}: {exc}"
+
+    def read(self, name: str, started: bool = False) -> ToolResult:
+        process = self._processes.get(name)
+        if process is None:
+            known = ", ".join(self._processes) or "none"
+            return ToolResult(False, f"There is no program '{name}'. Started: {known}.")
+        text = process.log.read_text("utf-8", errors="replace").replace("\r\n", "\n") if process.log.is_file() else ""
+        new, process.read = text[process.read :], len(text)
+        if len(new) > _OUTPUT:
+            new = f"... [{len(new) - _OUTPUT} characters before this are left out]\n{new[-_OUTPUT:]}"
+        state = process.ended or "It is running."
+        first = f"Started {name}. " if started else ""
+        return ToolResult(process.ended is None or not started, f"{first}{state}\n{new.strip() or '(no new output)'}")
+
+    def stop(self, name: str) -> ToolResult:
+        process = self._processes.get(name)
+        if process is None:
+            return ToolResult(False, f"There is no program '{name}'.")
+        self._end(process)
+        result = self.read(name)
+        self._release()
+        return ToolResult(True, result.text)
+
+    def running(self) -> list[str]:
+        return [name for name, p in self._processes.items() if p.ended is None]
+
+    def _end(self, process: _Process) -> None:
+        process.stop.set()
+        if process.thread:
+            process.thread.join(30)
+        process.ended = process.ended or "It was stopped."
+
+    def _release(self) -> None:
+        with self._lock:
+            if self._turn is not None and not self.running():
+                self._turn.__exit__(None, None, None)
+                self._turn = None
+
+    def close(self) -> None:
+        """End every program of the agent. Called when its work ends, however it ends."""
+        for process in self._processes.values():
+            if process.ended is None:
+                self._end(process)
+        self._release()

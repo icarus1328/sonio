@@ -71,6 +71,13 @@ class ModelOutputError(AepError):
     http_status = 502
 
 
+class BudgetUsedUp(AepError):
+    """The money or the time that the developer allowed for a piece of work is used up. It waits for them."""
+
+    code = "budget_used_up"
+    http_status = 409
+
+
 class ApprovalRequired(Exception):
     """Stops a workflow before the current step takes effect, until the developer decides."""
 

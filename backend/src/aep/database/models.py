@@ -261,6 +261,7 @@ class AgentRun(_Id, Base):
     model_ref: Mapped[str | None]
     model_options: Mapped[dict[str, Any]] = mapped_column(default=dict)
     skills: Mapped[list[Any]] = mapped_column(default=list, server_default=text("'[]'::jsonb"))
+    todo: Mapped[list[Any]] = mapped_column(default=list, server_default=text("'[]'::jsonb"))  # the agent's own list
     summary: Mapped[str | None]
     error: Mapped[str | None]
     inference_calls: Mapped[int] = mapped_column(default=0)

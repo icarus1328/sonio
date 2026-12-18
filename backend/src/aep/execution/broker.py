@@ -10,7 +10,7 @@ import threading
 import time
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import AbstractContextManager, ExitStack, contextmanager
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import BinaryIO
@@ -379,8 +379,13 @@ class ExecutionBroker:
         python_path: Sequence[str] = (),
         folder: str = "",
         shown: str | None = None,
+        in_turn: bool = False,
+        forever: bool = False,
     ) -> CommandResult:
         """Run a command line as an agent wrote it, with any program of this computer. The isolation confines it.
+
+        `in_turn` is for an agent that has a program running in the background: the caller holds the turn of the
+        project, and nothing of what that program uses is cleared. `forever` is for such a program itself.
 
         Normally it runs in a temporary copy. With `lasting`, the project has a sandbox, where downloaded packages and
         compiled files stay. `keep` then says which new files go into the project. `fresh` takes only the downloads
@@ -401,11 +406,13 @@ class ExecutionBroker:
         log_path = self._settings.logs_dir / "commands" / time.strftime("%Y-%m-%d") / f"{run_id}.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
         limits = self._long_limits(timeout_s)
+        if forever:
+            limits = replace(limits, timeout_s=_FOREVER, max_output_bytes=2**62)
         kept: list[str] = []
-        with self.turn(workspace, cancelled):
+        with nullcontext() if in_turn else self.turn(workspace, cancelled):
             self._share(workspace)
             sandbox = self.sandbox(workspace) if lasting else None
-            if sandbox:
+            if sandbox and not in_turn:
                 sandbox.prepare()
             place: RunFolder | Sandbox
             if sandbox and not fresh:
@@ -420,7 +427,7 @@ class ExecutionBroker:
                 environment.update(self._links(workspace, place))
                 environment["PATH"] = self._isolation.search_path(environment["PATH"], _owner(workspace))
                 where = place.files / folder
-                if is_java(workspace, line):
+                if is_java(workspace, shown):
                     used = [place.root, *([sandbox.root] if sandbox else [])]
                     where, environment = self._isolation.for_java(where, environment, used)
                 environment["SONIO_COMMAND"] = fill_in(line, environment)

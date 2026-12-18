@@ -41,6 +41,8 @@ class ProjectSettings(BaseModel):
     parallel: int | None = Field(None, ge=1, le=8)  # how many of them work at the same time
     race: bool | None = None  # two agents compete for each difficult task
     principles: str | None = Field(None, max_length=20_000)  # the constitution: rules that every agent follows
+    budget_usd: float | None = Field(None, ge=0)  # for one piece of work. 0 or nothing: no limit
+    budget_minutes: float | None = Field(None, ge=0)
     stages: bool | None = None  # build a requirement with several user stories one story after the other
     models: ModelSteps | None = None
 

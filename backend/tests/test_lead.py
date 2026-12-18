@@ -95,7 +95,11 @@ def test_a_lead_does_small_work_alone_and_the_verify_agent_decides(make, provide
         says("Done: add.bat adds two numbers."),
     )
     provider.script(
-        VERIFIER, call("run_command", command="add.bat 2 3"), says("AC 1: confirmed - add.bat 2 3 printed 5")
+        VERIFIER,
+        call("run_command", command="add.bat 2 3"),
+        call("judge", criterion=7, confirmed=True, evidence="x"),  # refused: there is no such criterion
+        call("judge", criterion=1, confirmed=True, evidence="add.bat 2 3 printed 5"),
+        says("Everything works."),  # its judgement is what it recorded, however it words its report
     )
     project = c.projects.create("Sums")  # no language: every technology is chosen by the agents
     wf = c.workflows.create(project.id, "Build something that adds two numbers")
