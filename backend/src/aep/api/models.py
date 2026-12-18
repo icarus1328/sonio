@@ -5,6 +5,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from aep.api.common import ContainerDep, as_dict
 from aep.domain.errors import ProviderError
+from aep.model_runtime.prices import list_price
 from aep.model_runtime.types import Message
 
 router = APIRouter(prefix="/models", tags=["models"])
@@ -20,6 +21,11 @@ class ModelSettings(BaseModel):
     reasoning_effort: str | None = None
     careful_effort: str | None = None
     use_skills: bool | None = None
+    # US dollars for a million tokens. null: the list price, where one is known
+    price_input: float | None = None
+    price_output: float | None = None
+    price_cache_read: float | None = None
+    price_cache_write: float | None = None
 
 
 class Assignment(BaseModel):
@@ -39,6 +45,8 @@ def list_models(c: ContainerDep) -> dict[str, Any]:
     for model, fit in c.models.with_fit():
         state = loaded.get((model.provider, model.model_ref))
         more = {"fit": fit.__dict__, "loaded": state, "cloud": c.models.cloud.get(model.provider)}
+        listed = list_price(model.model_ref) if model.provider in c.models.cloud else None
+        more["list_price"] = listed.__dict__ if listed else None  # what counts where the developer set nothing
         models.append({**as_dict(model, "chat_template"), **more})
     return {
         "models": models,

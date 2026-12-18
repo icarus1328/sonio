@@ -21,14 +21,14 @@ class GitError(AepError):
 _REMOTE = ["-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "core.longpaths=true"]
 
 
-def run_git(cwd: Path, *args: str, timeout: float = 120, check: bool = True, given: str = "") -> str:
+def run_git(cwd: Path, *args: str, timeout: float = 120, check: bool = True, given: str | bytes = "") -> str:
     result = subprocess.run(
         ["git", *_SAFE, *_IDENTITY, *args],
         cwd=cwd,
         capture_output=True,
         timeout=timeout,
         env=_environment(cwd),
-        input=given.encode(),
+        input=given.encode() if isinstance(given, str) else given,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     out = result.stdout.decode("utf-8", errors="replace")
@@ -145,6 +145,56 @@ class GitRepository:
         self._git("commit", "-q", "--no-verify", "-m", message)
         return self.head()
 
+    def files_of(self, tree: str) -> dict[str, tuple[str, str]] | None:
+        """Every file of a tree or commit as path: (mode, object). None if this repository does not have it."""
+        if not re.fullmatch(r"[0-9a-f]{40}|HEAD", tree):
+            return None
+        try:
+            listed = self._git("ls-tree", "-r", "-z", tree)
+        except GitError:
+            return None
+        found = {}
+        for entry in listed.split("\0"):
+            head, _, path = entry.partition("\t")
+            if path:
+                mode, _, name = head.split(" ")
+                found[path] = (mode, name)
+        return found
+
+    def commit_exactly(
+        self, message: str, tree: str, files: dict[str, tuple[str, str]], content: Callable[[str], bytes | None]
+    ) -> bool:
+        """Commit these files and nothing else, whatever else has changed in the folder. `content` gives a file that
+        this repository does not have yet. Returns False, with nothing changed, if that does not lead to `tree`."""
+        before = self.files_of("HEAD") or {}
+        lines = [f"0 {'0' * 40}\t{path}" for path in before.keys() - files.keys()]
+        try:
+            self._git("read-tree", "HEAD")  # the index as it was committed; the files in the folder stay
+            for path, (mode, name) in files.items():
+                if before.get(path) == (mode, name):
+                    continue
+                if mode not in ("100644", "100755") or not re.fullmatch(r"[0-9a-f]{40}", name):
+                    return False  # a link or another repository: not something to rebuild from pieces
+                if not self._has(name):
+                    data = content(name)
+                    if data is None or run_git(self.path, "hash-object", "-w", "--stdin", given=data).strip() != name:
+                        return False
+                lines.append(f"{mode} {name}\t{path}")
+            if not lines:
+                return True  # nothing differs from the last commit
+            run_git(self.path, "update-index", "--index-info", given="\n".join(lines) + "\n")
+            if self._git("write-tree").strip() != tree:
+                self._git("read-tree", "HEAD")
+                return False
+            self._git("commit", "-q", "--no-verify", "-m", message)
+            return True
+        except GitError:
+            self._git("read-tree", "HEAD", check=False)
+            return False
+
+    def _has(self, name: str) -> bool:
+        return bool(self._git("cat-file", "-t", name, check=False).strip())
+
     def changed_files(self, base: str, head: str = "HEAD") -> list[dict[str, object]]:
         files: list[dict[str, object]] = []
         kinds = {
@@ -215,6 +265,37 @@ class GitRepository:
                 (self.path / path).unlink(missing_ok=True)
         self._git("commit", "-q", "--no-verify", "-m", message)
         return unclear
+
+    def merge_work(self, commit: str, message: str, clashes: str = "stop") -> list[str]:
+        """Merge a commit into this branch. Returns the files that both sides changed in the same place.
+
+        What happens to those is said by `clashes`: with "stop" nothing at all is merged, with "markers" they hold
+        both versions between the markers of Git, and with "project" or "task" the whole file of that side stays.
+        """
+        try:
+            self._git("merge", "-q", "--no-ff", "--no-verify", "-m", message, commit)
+            return []
+        except GitError:
+            unclear = [f for f in self._git("diff", "--name-only", "--diff-filter=U", "-z").split("\0") if f]
+            if not unclear or clashes == "stop":
+                self._git("merge", "--abort", check=False)
+                if not unclear:
+                    raise
+                return unclear
+        for path in unclear:
+            try:
+                if clashes != "markers":
+                    self._git("checkout", "--ours" if clashes == "project" else "--theirs", "--", path)
+                self._git("add", "--", path)
+            except GitError:  # that side deleted it
+                self._git("rm", "-q", "--cached", "--ignore-unmatch", "--", path)
+                (self.path / path).unlink(missing_ok=True)
+        self._git("commit", "-q", "--no-verify", "-m", message)
+        return unclear
+
+    def keep(self, name: str, commit: str) -> None:
+        """Give a commit a name, so that Git does not clear it away while no branch leads to it."""
+        self._git("update-ref", f"refs/sonio/{name}", commit)
 
     def committed_text(self, path: str) -> str | None:
         """The last committed version of a file, or None if it has none."""

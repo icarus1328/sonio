@@ -73,7 +73,12 @@ def run_tool_loop(
 
 
 def fit_context(messages: list[Message], budget_tokens: int) -> None:
-    """Shorten the oldest tool traffic in place until the conversation fits. Instructions and the task stay."""
+    """Shorten the oldest tool traffic in place until the conversation fits. Instructions and the task stay.
+
+    When it has to shorten, it makes room for many steps at once, down to half of the window. A model runtime keeps
+    what it has already read of a conversation, and a provider charges a fraction for it, but only up to the first
+    place that changed. Shortening a little with every step would change the beginning every time.
+    """
 
     def size() -> float:
         texts = [t for m in messages for t in (m.content, m.thinking, *(json.dumps(c.arguments) for c in m.tool_calls))]
@@ -84,7 +89,7 @@ def fit_context(messages: list[Message], budget_tokens: int) -> None:
     for message in messages:
         message.state = None  # bound to the text that is shortened now
     for index in range(2, max(len(messages) - 4, 2)):
-        if size() <= budget_tokens * 0.85:
+        if size() <= budget_tokens * 0.5:
             return
         message = messages[index]
         message.thinking = ""

@@ -17,9 +17,18 @@ from aep.agents.loop import CHARS_PER_TOKEN, run_tool_loop
 from aep.agents.registry import AgentRegistry
 from aep.agents.skills import CAREFUL, Activity, Guide, guide_for, instructions_with
 from aep.config import Settings
-from aep.database.models import AgentDefinition, AgentRun, Instruction, ModelConfiguration, ToolCall, new_id, utcnow
+from aep.database.models import (
+    AgentDefinition,
+    AgentRun,
+    Instruction,
+    ModelCall,
+    ModelConfiguration,
+    ToolCall,
+    new_id,
+    utcnow,
+)
 from aep.database.session import Database
-from aep.domain.errors import ApprovalRequired, OperationCancelled
+from aep.domain.errors import ApprovalRequired, ModelKeepsFailing, OperationCancelled, ProviderError, ResourceError
 from aep.model_runtime.gateway import ModelGateway, effort_after
 from aep.model_runtime.types import Cancelled, ChatResult, Message, ToolInvocation, ToolSpec
 from aep.observability.events import EventLog, Scope
@@ -123,7 +132,22 @@ class AgentSession:
             run.inference_calls += 1
             run.prompt_tokens += result.prompt_tokens
             run.completion_tokens += result.completion_tokens
+            run.cache_read_tokens += result.cache_read_tokens
+            run.cache_write_tokens += result.cache_write_tokens
             run.inference_ms += result.total_ms
+            s.add(
+                ModelCall(
+                    agent_run_id=self.run_id,
+                    workflow_id=self.scope.workflow_id,
+                    sequence=run.inference_calls,
+                    model_ref=self.model.model_ref,
+                    prompt_tokens=result.prompt_tokens,
+                    cache_read_tokens=result.cache_read_tokens,
+                    cache_write_tokens=result.cache_write_tokens,
+                    completion_tokens=result.completion_tokens,
+                    duration_ms=result.total_ms,
+                )
+            )
 
     def _system(self, *, tools: bool) -> Message:
         return Message("system", instructions_with(self.definition.instructions, self._guide))
@@ -189,15 +213,23 @@ class AgentSession:
             if said := self._said_meanwhile():
                 conversation.append(Message("user", said))
             before_call()
-            result = self._runner.gateway.chat(
-                self.model,
-                conversation,
-                label=self.definition.title,
-                tools=toolbox.specs,
-                temperature=temperature,
-                cancelled=self._cancelled,
-                reasoning_effort=effort,
-            )
+            try:
+                result = self._runner.gateway.chat(
+                    self.model,
+                    conversation,
+                    label=self.definition.title,
+                    tools=toolbox.specs,
+                    temperature=temperature,
+                    cancelled=self._cancelled,
+                    reasoning_effort=effort,
+                )
+            except (ProviderError, ResourceError) as exc:
+                # The gateway has tried again already where that can help. Now somebody has to look at it.
+                raise ModelKeepsFailing(
+                    f"{self.definition.title} cannot go on: {self.model.model_ref} keeps failing. {exc.message} "
+                    "The work is paused. Choose Resume to try again, or give this agent another model in the settings "
+                    "of the project first."
+                ) from exc
             self._observe(result)
             effort = effort_after(result, self.model) or self._effort
             return result

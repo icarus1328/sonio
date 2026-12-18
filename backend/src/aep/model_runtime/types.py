@@ -63,6 +63,9 @@ class ChatResult:
     total_ms: int
     finish_reason: str
     state: Any = None  # see Message.state
+    # Parts of prompt_tokens that a provider read from its cache, or wrote to it. Both have a price of their own.
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
 
     @property
     def tokens_per_second(self) -> float | None:

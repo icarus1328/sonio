@@ -36,6 +36,9 @@ _EDITABLE = {
 }
 
 
+_PRICES = ("price_input", "price_output", "price_cache_read", "price_cache_write")
+
+
 def _is_untouched(row: ModelConfiguration) -> bool:
     """Whether a model that was registered by an earlier version still has that version's general settings."""
     return (row.context_length, row.max_output_tokens, row.temperature, row.top_p) == (16384, 4096, 0.2, 0.9)
@@ -289,6 +292,10 @@ class ModelRegistry:
         if key == "use_skills":
             if not isinstance(value, bool):
                 raise InvalidInputError("use_skills must be true or false.")
+            return
+        if key in _PRICES:
+            if value is not None and not 0 <= value <= 100_000:
+                raise InvalidInputError("A price is in US dollars for a million tokens, and not negative.")
             return
         if key not in _EDITABLE:
             raise InvalidInputError(f"{key} cannot be changed.")

@@ -18,11 +18,11 @@ from aep.database.session import Database
 from aep.domain.errors import (
     AepError,
     ApprovalRequired,
-    BudgetUsedUp,
     ConflictError,
     InvalidInputError,
     NotFoundError,
     OperationCancelled,
+    WaitsForDeveloper,
 )
 from aep.domain.states import ACTIVE_WORKFLOW, Verdict, WorkflowStatus, check_workflow_transition
 from aep.git_integration.repository import GitRepository
@@ -34,6 +34,9 @@ from aep.orchestration.stages import split_into_stages, title_of
 log = logging.getLogger(__name__)
 W = WorkflowStatus
 _INSTANCE_LOCK = 0x4145_5001  # arbitrary constant naming the PostgreSQL advisory lock
+
+
+_PAUSED = "Workflow paused"
 
 
 class _Paused(Exception):
@@ -339,7 +342,9 @@ class WorkflowRunner:
                     self._cancelled(s, workflow)
                     return
                 workflow.control_request = None
-                workflow.error = message if status is W.FAILED else None
+                # Also why it waits, when that is not the developer's own pause: a budget, or a model that fails.
+                waits = status is W.PAUSED and message != _PAUSED
+                workflow.error = message if status is W.FAILED or waits else None
                 if status in (W.COMPLETED, W.FAILED):
                     workflow.finished_at = utcnow()
                 self._set_status(s, workflow, status, message)
@@ -361,8 +366,8 @@ class WorkflowRunner:
             self._graph.invoke(None if started else {"workflow_id": workflow_id}, config)
             return W.COMPLETED, "Workflow completed"
         except _Paused:
-            return W.PAUSED, "Workflow paused"
-        except BudgetUsedUp as exc:
+            return W.PAUSED, _PAUSED
+        except WaitsForDeveloper as exc:  # a budget is used up, or a model keeps failing
             return W.PAUSED, exc.message
         except ApprovalRequired as exc:
             return W.AWAITING_APPROVAL, f"Waiting for approval: {exc}"

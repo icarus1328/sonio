@@ -20,6 +20,7 @@ from aep.database.models import (
     Finding,
     Instruction,
     Milestone,
+    ModelCall,
     Requirement,
     Task,
     TaskDependency,
@@ -93,7 +94,7 @@ def get_workflow(workflow_id: str, c: ContainerDep) -> dict[str, Any]:
     with c.db.session() as s:
         for name, model, order in sections:
             query = select(model).where(model.workflow_id == workflow_id).order_by(order)
-            result[name] = [as_dict(r, "transcript_path", "log_path") for r in s.scalars(query)]
+            result[name] = [as_dict(r, "transcript_path", "log_path", "conversation") for r in s.scalars(query)]
         links = select(TaskDependency).where(TaskDependency.task_id.in_([t["id"] for t in result["tasks"]]))
         depends: dict[str, list[str]] = {}
         for link in s.scalars(links):
@@ -108,6 +109,20 @@ def get_workflow(workflow_id: str, c: ContainerDep) -> dict[str, Any]:
     result["picture"] = False
     result["spent"] = spent(c.db, c.models, workflow_id)
     return result
+
+
+@router.get("/workflows/{workflow_id}/usage")
+def usage(workflow_id: str, c: ContainerDep) -> dict[str, Any]:
+    """What every call of a model used in this work, with what was read from the cache of the provider."""
+    _workflow(c, workflow_id)
+    with c.db.session() as s:
+        runs = {r.id: r for r in s.scalars(select(AgentRun).where(AgentRun.workflow_id == workflow_id))}
+        query = select(ModelCall).where(ModelCall.workflow_id == workflow_id)
+        calls = [
+            {**as_dict(call), "role": runs[call.agent_run_id].role, "purpose": runs[call.agent_run_id].purpose}
+            for call in s.scalars(query.order_by(ModelCall.created_at, ModelCall.sequence))
+        ]
+    return {"spent": spent(c.db, c.models, workflow_id), "calls": calls}
 
 
 @router.post("/workflows/{workflow_id}/messages", status_code=201)

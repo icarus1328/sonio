@@ -532,3 +532,17 @@ test("the stages of an application show where the build is, and it goes on after
   rerender(<Stages projectId="p1" stages={[]} busy={false} current={null} onChoose={choose} onDone={vi.fn()} />);
   expect(screen.queryByRole("heading")).toBeNull();
 });
+
+test("the cost of work is shown next to its budget, with the part that came from the cache", async () => {
+  const { Spent } = await import("@/components/Spent");
+  const spent = {
+    usd: 4.2, minutes: 12.4, tokens: 1_250_000, input_tokens: 1_200_000, cached_tokens: 900_000,
+    cache_write_tokens: 100_000, output_tokens: 50_000, unpriced: [],
+  };
+  const { container, rerender } = render(<Spent spent={spent} settings={{ budget_usd: 5, budget_minutes: 60 }} />);
+  expect(container.textContent).toBe("$4.20 of $5.00, 12 of 60 min, 1.3M tokens, 75% cached");
+  expect(container.querySelector(".spent.near")).not.toBeNull(); // more than four fifths of the money are gone
+  rerender(<Spent spent={{ ...spent, usd: 0, unpriced: ["deepseek-v4.1-flash"] }} settings={{}} />);
+  expect(container.textContent).toBe("$0.00, 1.3M tokens, 75% cached, price unknown");
+  expect(container.querySelector(".spent")?.getAttribute("title")).toContain("No price is known for deepseek-v4.1-flash");
+});

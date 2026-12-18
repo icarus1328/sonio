@@ -23,7 +23,7 @@ from aep.database.models import (
 from aep.database.session import Database
 from aep.domain.errors import ApprovalRequired, ConflictError, NotFoundError
 from aep.execution.broker import ExecutionBroker
-from aep.model_runtime.prices import cost_of
+from aep.model_runtime.prices import Usage, cost_of, priced
 from aep.observability.events import EventLog
 from aep.orchestration.context import RunContext, languages_of, render_specification
 from aep.orchestration.tasks import TaskService
@@ -197,24 +197,50 @@ class Services:
 
 
 def spent(db: Database, registry: Any, workflow_id: str) -> dict[str, Any]:
-    """What a piece of work has cost so far and how long it has taken. Prices are list prices: an upper bound."""
-    cloud = {m.model_ref: m.provider in registry.cloud for m in registry.all_models()}
+    """What a piece of work has cost so far and how long it has taken. Input that a provider read from its cache or
+    wrote to it is counted at its own price."""
+    models = {m.model_ref: m for m in registry.all_models()}
     with db.session() as s:
         runs = s.execute(
-            select(AgentRun.model_ref, AgentRun.prompt_tokens, AgentRun.completion_tokens).where(
-                AgentRun.workflow_id == workflow_id
-            )
+            select(
+                AgentRun.model_ref,
+                AgentRun.prompt_tokens,
+                AgentRun.completion_tokens,
+                AgentRun.cache_read_tokens,
+                AgentRun.cache_write_tokens,
+            ).where(AgentRun.workflow_id == workflow_id)
         ).all()
         started = s.scalar(select(func.min(AgentRun.created_at)).where(AgentRun.workflow_id == workflow_id))
         ended = s.scalar(
             select(func.max(func.coalesce(AgentRun.finished_at, func.now()))).where(AgentRun.workflow_id == workflow_id)
         )
-    usd, unknown = cost_of(
-        [(r.model_ref, cloud.get(r.model_ref, True), r.prompt_tokens, r.completion_tokens) for r in runs]
-    )
+    used = []
+    for run in runs:
+        model = models.get(run.model_ref)
+        own = (model.price_input, model.price_output, model.price_cache_read, model.price_cache_write) if model else ()
+        used.append(
+            Usage(
+                run.model_ref or "",
+                model.provider in registry.cloud if model else True,
+                run.prompt_tokens,
+                run.completion_tokens,
+                run.cache_read_tokens,
+                run.cache_write_tokens,
+                priced(run.model_ref or "", own) if own else None,
+            )
+        )
+    usd, unknown = cost_of(used)
     minutes = (ended - started).total_seconds() / 60 if started and ended else 0.0
-    tokens = sum(r.prompt_tokens + r.completion_tokens for r in runs)
-    return {"usd": round(usd, 4), "minutes": round(minutes, 4), "tokens": tokens, "unpriced": unknown}
+    return {
+        "usd": round(usd, 4),
+        "minutes": round(minutes, 4),
+        "tokens": sum(u.prompt + u.completion for u in used),
+        "input_tokens": sum(u.prompt for u in used),
+        "cached_tokens": sum(u.cache_read for u in used),
+        "cache_write_tokens": sum(u.cache_write for u in used),
+        "output_tokens": sum(u.completion for u in used),
+        "unpriced": unknown,
+    }
 
 
 def known_failures(services: Services, workflow_id: str) -> frozenset[str]:

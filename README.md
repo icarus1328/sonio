@@ -74,7 +74,7 @@ The code is an ordinary Git repository in `projects\`. To work in it with your o
 
 ## Who does the work
 
-A **lead agent** reads your request and decides how to build it: the languages, frameworks and database, the folders, the tests, and the order. It writes what it wants to write itself and hands the rest to other agents: an architect, backend, frontend, database and integration engineers, a QA engineer, a debugging engineer and a reviewer. They work **at the same time**, each in a copy of the project, and their work is merged as they finish. You choose how many may work at once when you start.
+A **lead agent** reads your request and decides how to build it: the languages, frameworks and database, the folders, the tests, and the order. It writes what it wants to write itself and hands the rest to other agents: an architect, backend, frontend, database and integration engineers, a QA engineer, a debugging engineer and a reviewer. They work **at the same time**, each in a copy of the project. The lead looks at what each one did and merges it, and decides what stays where two of them changed the same lines. You choose how many may work at once when you start.
 
 When the lead says that it is done, a **verify agent** builds and uses the result and reports on every acceptance criterion. What it does not confirm goes back to the lead. *Verified* means that the verify agent confirmed everything. Sonio itself chooses no technology, plans no tasks and tests no code: it gives the agents a place to work that is closed off from your computer, and keeps the record of what they did.
 

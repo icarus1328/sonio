@@ -28,6 +28,9 @@ export interface Project {
   settings: {
     require_plan_approval?: boolean; team?: boolean; parallel?: number; race?: boolean;
     models?: { escalate: boolean; start: string | null; cloud: string | null };
+    budget_usd?: number; budget_minutes?: number; // for one piece of work. 0 or nothing: no limit
+    agent_models?: Record<string, string>; // role: id of a model. "default" is for agents without their own
+    local_only?: boolean;
   };
   created_at: string;
   latest_workflow?: WorkflowSummary | null;
@@ -72,6 +75,7 @@ export interface PullRequestPreview {
 export interface AgentRun {
   id: string; role: string; title?: string | null; purpose: string; status: string; model_ref: string | null; skills: string[]; summary: string | null;
   error: string | null; inference_calls: number; prompt_tokens: number; completion_tokens: number;
+  cache_read_tokens?: number; cache_write_tokens?: number;
   inference_ms: number; created_at: string; finished_at: string | null;
 }
 export interface Command {
@@ -93,7 +97,12 @@ export interface Approval {
 export interface TestRun {
   id: string; scope: string; total: number; passed: number; failed: number; skipped: number; created_at: string;
 }
+export interface Spent {
+  usd: number; minutes: number; tokens: number; input_tokens: number; cached_tokens: number;
+  cache_write_tokens: number; output_tokens: number; unpriced: string[];
+}
 export interface WorkflowDetail extends WorkflowSummary {
+  spent?: Spent;
   architecture: { overview: string; modules: { path: string; purpose: string; public_interface: string[] }[] } | null;
   pull_request: string | null;
   picture: boolean; // whether there is one of the pages
@@ -131,6 +140,9 @@ export interface Model {
   temperature: number; top_p: number; reasoning_effort: string | null; careful_effort: string | null; gpu_layers: number | null;
   supports_tools: boolean; supports_thinking: boolean; thinking_levels: string[]; use_skills: boolean; installed: boolean;
   cloud: string | null; // the name of the provider, if it does not run on this computer
+  // US dollars for a million tokens, as set here. null: the list price
+  price_input: number | null; price_output: number | null; price_cache_read: number | null; price_cache_write: number | null;
+  list_price: { input: number; output: number; cache_read: number; cache_write: number } | null;
   fit: { placement: string; required_mb: number | null; message: string };
   loaded: { total_bytes: number; gpu_bytes: number; context_length: number | null } | null;
 }

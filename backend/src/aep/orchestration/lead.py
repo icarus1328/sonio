@@ -2,8 +2,9 @@
 
 There is no fixed order of steps. The lead reads the request and the project, decides how to go about it, writes what
 it wants to write itself and hands out the rest. Agents that get a task work at the same time, each in a working copy
-of its own, and their work is merged as they finish. When the lead says that it is done, the verify agent builds and
-uses the result and reports on every acceptance criterion; what it does not confirm goes back to the lead.
+of its own. The lead merges the work of each one when it has looked at it. When the lead says that it is done, the
+verify agent builds and uses the result and reports on every acceptance criterion; what it does not confirm goes back
+to the lead.
 
 The platform chooses no technology, runs no test of its own and judges nothing. It gives the agents a place to work
 that is closed off from the computer, and keeps the record of what they did.
@@ -34,12 +35,21 @@ from aep.database.models import (
     Deliverable,
     Evidence,
     Instruction,
+    ModelConfiguration,
     Project,
     Requirement,
     Task,
     Workflow,
 )
-from aep.domain.errors import AepError, BudgetUsedUp, ConflictError, DegenerateOutputError, OperationCancelled
+from aep.domain.errors import (
+    AepError,
+    BudgetUsedUp,
+    ConflictError,
+    DegenerateOutputError,
+    NotFoundError,
+    OperationCancelled,
+    WaitsForDeveloper,
+)
 from aep.domain.states import TaskState, Verdict
 from aep.git_integration.repository import GitRepository
 from aep.model_runtime.types import ToolSpec
@@ -48,7 +58,7 @@ from aep.orchestration.places import Places
 from aep.orchestration.report import render_report
 from aep.orchestration.services import Services, State, spent
 from aep.testing.any_toolchain import MANIFEST
-from aep.tools.extras import agent_tools, as_list
+from aep.tools.extras import agent_tools
 from aep.tools.shell import AgentShell
 from aep.tools.toolbox import Actions, Extra, Permissions, Toolbox, ToolResult
 
@@ -57,8 +67,9 @@ _LINE = re.compile(r"^\W*AC\s*(\d+)\W{0,6}(not\s+confirmed|confirmed)\b\W*(.*)$"
 _TASKS = ToolSpec(
     "hand_out_tasks",
     "Give tasks to other agents. They work at the same time, each in a copy of the project as it is now, and none of "
-    "them sees what the others are doing. You get the report of each one when all are done, and their work is then "
-    "in the project. Give each task everything its agent has to know: no agent knows what you know.",
+    "them sees what the others are doing. You get the report of each one when all are done. Their work is not in the "
+    "project then: you bring it in with merge_task, one task at a time, when you have looked at it. Give each task "
+    "everything its agent has to know: no agent knows what you know.",
     {
         "type": "object",
         "properties": {
@@ -82,6 +93,23 @@ _TASKS = ToolSpec(
             }
         },
         "required": ["tasks"],
+    },
+)
+_MERGE = ToolSpec(
+    "merge_task",
+    "Bring the work of an agent that finished its task into the project. Before you do, the project does not have it: "
+    "it is only in the commit that the report names, which you can look at with git show and git diff. Agents that "
+    "you give tasks to later start from the project as it is then, so merge first what they build on. If the task and "
+    "the project changed the same lines, nothing is merged and you are told which files clash. Call it again and say "
+    "with `clashes` what to do with those files: markers writes both versions into them between <<<<<<< and >>>>>>> "
+    "for you to edit, project keeps what the project has, task takes what the agent wrote.",
+    {
+        "type": "object",
+        "properties": {
+            "task": {"type": "integer", "description": "The number of the task"},
+            "clashes": {"type": "string", "enum": ["stop", "markers", "project", "task"]},
+        },
+        "required": ["task"],
     },
 )
 _JUDGE = ToolSpec(
@@ -288,9 +316,11 @@ class LeadNodes:
     # The lead
 
     def _lead(self, ctx: RunContext, purpose: str, prompt: str) -> None:
-        with self._s.agents.session(LEAD, Activity.LEAD, purpose, ctx.scope(), ctx.cancelled) as agent:
+        model = self._model(ctx, LEAD)
+        with self._s.agents.session(LEAD, Activity.LEAD, purpose, ctx.scope(), ctx.cancelled, model) as agent:
             extra: Extra = {
                 _TASKS.name: (_TASKS, lambda given: self._hand_out(ctx, given)),
+                _MERGE.name: (_MERGE, lambda given: self._merge_task(ctx, given)),
                 _CRITERIA.name: (_CRITERIA, lambda given: self._set_criteria(ctx, given)),
             }
             agent.summary = self._work(ctx, agent, prompt, None, extra)
@@ -322,11 +352,36 @@ class LeadNodes:
             f"{agents}"
         )
 
+    def _model(self, ctx: RunContext, role: str) -> ModelConfiguration:
+        """The model of an agent in this project: what the developer chose for it here, else what it has everywhere.
+        Read anew for every piece of work of an agent, so a change counts from the next one."""
+        registry = self._s.agents.gateway.registry
+        settings = self._s.projects.get(ctx.project.id).settings
+        chosen = settings.get("agent_models") or {}
+        definition = self._s.agents.registry.get(role)
+        model = None
+        for name in (role, definition.base_role, "default"):
+            try:
+                found = registry.get(chosen[name]) if name and chosen.get(name) else None
+            except NotFoundError:
+                continue
+            if found and found.installed:
+                model = found
+                break
+        try:
+            model = model or registry.for_role(role)
+        except ConflictError as exc:
+            raise WaitsForDeveloper(f"{definition.title} has no model to work with. {exc.message}") from exc
+        if settings.get("local_only") and model.provider in registry.cloud:
+            raise WaitsForDeveloper(
+                f"This project uses only models on this computer, but {definition.title} is set to {model.model_ref} "
+                f"at {registry.cloud[model.provider]}. Choose a local model for it in the settings of the project, "
+                "then choose Resume."
+            )
+        return model
+
     def _set_criteria(self, ctx: RunContext, given: dict[str, Any]) -> ToolResult:
-        listed = as_list(given.get("criteria"))
-        if listed is None:
-            return ToolResult(False, "Give the criteria as a list of texts, one for each criterion.")
-        criteria = [str(c).strip() for c in listed if str(c).strip()]
+        criteria = [str(c).strip() for c in given["criteria"] if str(c).strip()]
         if not criteria:
             return ToolResult(False, "Give at least one criterion.")
         if self._s.stage(ctx):
@@ -386,7 +441,7 @@ class LeadNodes:
     # Agents that get a task
 
     def _hand_out(self, ctx: RunContext, given: dict[str, Any]) -> ToolResult:
-        wanted = as_list(given.get("tasks"))  # some models send the list as text
+        wanted = given["tasks"]
         if not wanted:
             return ToolResult(False, "Give a list of tasks, each with title, agent and instructions.")
         known = {d.role for d in self._s.agents.registry.definitions() if (d.base_role or d.role) in HELPERS}
@@ -442,10 +497,10 @@ class LeadNodes:
         told = []
         for task, run in zip(wanted, runs, strict=True):
             error = run.exception()
-            if error is not None and not isinstance(error, AepError):
-                raise error
-            text = f"Could not be done: {error.message}" if error else run.result()
-            told.append(f"## {task['title']} ({task['agent']})\n{text}")
+            if error is not None and (not isinstance(error, AepError) or isinstance(error, WaitsForDeveloper)):
+                raise error  # the work is paused: the tasks go on from where they are when it is resumed
+            failed = f"## {task['title']} ({task['agent']})\nCould not be done: {error.message}" if error else ""
+            told.append(failed or run.result())
         return ToolResult(True, "\n\n".join(told)[:30_000])
 
     def _task(self, ctx: RunContext, task_id: str, places: Places) -> str:
@@ -457,7 +512,10 @@ class LeadNodes:
             self._s.tasks.begin_work(s, task, "lead")
         try:
             activity = activity_of(self._s.agents.registry.get(task.role).base_role or task.role)
-            with self._s.agents.session(task.role, activity, task.title, own.scope(task.id), own.cancelled) as agent:
+            model = self._model(ctx, task.role)
+            with self._s.agents.session(
+                task.role, activity, task.title, own.scope(task.id), own.cancelled, model
+            ) as agent:
                 prompt = (
                     f"{self._s.specification(ctx, task.id)}\n\nThe files of the project:\n"
                     f"{render_tree(own.repo.tracked_files())}\n\n"
@@ -467,9 +525,9 @@ class LeadNodes:
                     "what you could not do."
                 )
                 report = agent.summary = self._work(own, agent, prompt, task.id)
-            return self._merge(own, task, report)
+            return self._hand_in(own, task, report)
         except AepError as exc:
-            if not isinstance(exc, OperationCancelled):
+            if not isinstance(exc, (OperationCancelled, WaitsForDeveloper)):
                 with self._s.db.session() as s:
                     row = s.get_one(Task, task_id)
                     row.last_error = exc.message[:2000]
@@ -479,54 +537,101 @@ class LeadNodes:
             if not ctx.cancelled():
                 places.close(task_id)
 
-    def _merge(self, own: RunContext, task: Task, report: str) -> str:
-        """Bring the work of one agent into the project. Where two changed the same lines, the earlier one stays.
+    def _hand_in(self, own: RunContext, task: Task, report: str) -> str:
+        """Keep the work of one agent as a commit. Whether and how it comes into the project is for the lead to say.
 
-        Returns what the lead is told: the report of the agent, and what happened to its work."""
-        project = GitRepository(own.home or own.workspace)
+        Returns what the lead is told: the report of the agent, and where its work is."""
         with self._changing(own):
             own.repo.commit_all(f"{task.title}\n\nTask {task.number} by {task.role}")
-            before = project.head()
-            clashes = [] if own.repo.contains(before) else own.repo.take_over(before, lambda _: False)
             commit = own.repo.head()
-            project.fast_forward(commit)
-            with self._s.db.session() as s:
-                row = s.get_one(Task, task.id)
-                note = ""
-                if clashes:
-                    note = (
-                        f"\nTwo agents changed {', '.join(clashes)}. The version of the one that finished first "
-                        "stays. What this agent wrote there is lost: check these files."
-                    )
-                summary = f"{report}{note}".strip()[:8000] or "The agent reports that the task is done."
-                evidence = Evidence(
-                    workflow_id=own.workflow.id,
-                    task_id=task.id,
-                    passed=True,
-                    summary=summary,
-                    checks=[],
-                    commit_sha=commit,
-                )
-                s.add(evidence)
-                s.flush()
-                if commit != before:
-                    files = project.changed_files(before, commit)
-                    s.add(
-                        ChangeSet(
-                            workflow_id=own.workflow.id,
-                            task_id=task.id,
-                            commit_sha=commit,
-                            message=task.title,
-                            files=files,
-                            verified=False,
-                        )
-                    )
-                self._s.tasks.transition(s, row, S.REVIEW_REQUIRED, task.role)
-                self._s.tasks.transition(s, row, S.COMPLETED, "lead", summary[:1000], evidence=evidence.id)
-        if clashes:
-            message = f"Two agents changed {', '.join(clashes)}. The version of the one that finished first stays"
-            self._s.events.emit("task.clash", message[:500], own.scope(task.id), level="warning")
+            own.repo.keep(f"task-{task.id}", commit)
+            project = GitRepository(own.home or own.workspace)
+            files = [str(f["path"]) for f in project.changed_files(project.merge_base("HEAD", commit), commit)]
+        if files:
+            shown = ", ".join(files[:40]) + (f" and {len(files) - 40} more" if len(files) > 40 else "")
+            where = (
+                f"Its work is commit {commit[:12]} and not in the project yet. It changed {len(files)} files: {shown}. "
+                f"Bring it in with merge_task {task.number}."
+            )
+        else:
+            where = "It changed no files, so there is nothing to merge."
+        said = report.strip()[:8000] or "The agent reports that the task is done."
+        summary = f"## Task {task.number}: {task.title} ({task.role})\n{said}\n\n{where}"
+        with self._s.db.session() as s:
+            row = s.get_one(Task, task.id)
+            evidence = Evidence(
+                workflow_id=own.workflow.id, task_id=task.id, passed=True, summary=summary, checks=[], commit_sha=commit
+            )
+            s.add(evidence)
+            s.flush()
+            self._s.tasks.transition(s, row, S.REVIEW_REQUIRED, task.role)
+            self._s.tasks.transition(s, row, S.COMPLETED, "lead", said[:1000], evidence=evidence.id)
         return summary
+
+    def _merge_task(self, ctx: RunContext, given: dict[str, Any]) -> ToolResult:
+        """The lead brings the work of one task into the project."""
+        clashes = str(given.get("clashes") or "stop").strip().lower()
+        if clashes not in ("stop", "markers", "project", "task"):
+            return ToolResult(False, "clashes is one of: stop, markers, project, task.")
+        with self._s.db.session() as s:
+            rows = list(s.scalars(select(Task).where(Task.workflow_id == ctx.workflow.id).order_by(Task.number)))
+            merged = set(s.scalars(select(ChangeSet.task_id).where(ChangeSet.workflow_id == ctx.workflow.id)))
+            commits = {
+                row.id: s.get_one(Evidence, row.evidence_id).commit_sha
+                for row in rows
+                if row.state == S.COMPLETED and row.evidence_id
+            }
+        task = next((row for row in rows if str(row.number) == str(given["task"]).strip()), None)
+        if task is None or task.id not in commits:
+            open_ = [str(row.number) for row in rows if row.id in commits and row.id not in merged]
+            return ToolResult(
+                False, f"There is no finished task {given['task']}. Not merged yet: {', '.join(open_) or 'none'}."
+            )
+        if task.id in merged:
+            return ToolResult(False, f"Task {task.number} is in the project already.")
+        commit = commits[task.id] or ""
+        with self._changing(ctx):
+            ctx.repo.commit_all("Work of the lead before merging a task")
+            before = ctx.repo.head()
+            if ctx.repo.contains(commit):
+                return ToolResult(True, f"Task {task.number} changed no files. There is nothing to merge.")
+            try:
+                unclear = ctx.repo.merge_work(commit, f"Merge task {task.number}: {task.title}", clashes)
+            except AepError as exc:
+                return ToolResult(False, f"Task {task.number} could not be merged: {exc.message}")
+            if unclear and clashes == "stop":
+                return ToolResult(
+                    False,
+                    f"Nothing was merged: task {task.number} and the project changed the same lines in "
+                    f"{', '.join(unclear)}. Compare them with git diff HEAD {commit[:12]} -- <file>, then call "
+                    "merge_task again with clashes set to markers, project or task.",
+                )
+            after = ctx.repo.head()
+            files = ctx.repo.changed_files(before, after)
+            with self._s.db.session() as s:
+                s.add(
+                    ChangeSet(
+                        workflow_id=ctx.workflow.id,
+                        task_id=task.id,
+                        commit_sha=after,
+                        message=task.title,
+                        files=files,
+                        verified=False,
+                    )
+                )
+        message = f"Task {task.number} is merged into the project: {len(files)} files"
+        self._s.events.emit("task.merged", message, ctx.scope(task.id), clashes=unclear)
+        if not unclear:
+            return ToolResult(True, f"{message}.")
+        kept = {
+            "markers": "hold both versions between <<<<<<< and >>>>>>>. Edit each of them now",
+            "project": "are as the project had them. What the agent wrote there is not in the project",
+            "task": "are as the agent wrote them. What the project had there is gone",
+        }[clashes]
+        self._s.events.emit(
+            "task.clash", f"Both changed {', '.join(unclear)}"[:500], ctx.scope(task.id), level="warning"
+        )
+        return ToolResult(True, f"{message}. These files clashed and {kept}: {', '.join(unclear)}.")
 
     @contextmanager
     def _changing(self, ctx: RunContext) -> Iterator[None]:
@@ -588,7 +693,7 @@ class LeadNodes:
                 'write a line that starts with "Not confirmed:" for each such thing.'
             )
         with self._s.agents.session(
-            VERIFIER, Activity.VERIFY, "Verify the result", ctx.scope(), ctx.cancelled
+            VERIFIER, Activity.VERIFY, "Verify the result", ctx.scope(), ctx.cancelled, self._model(ctx, VERIFIER)
         ) as agent:
             files = ctx.repo.tracked_files()
             shown = [f for f in ("README.md", MANIFEST) if f in files]
@@ -619,7 +724,9 @@ class LeadNodes:
 
         actions = Actions(
             run_tests=lambda: ToolResult(False, "Run the tests of the project with run_command."),
-            run_script=lambda name: self._s.verifier.script(ctx, name, task_id),
+            # In the agent's own shell: a program that it started holds the project's turn, and its commands run in
+            # that turn. Anything else would wait for the agent's own server to end.
+            run_script=lambda name: shell.run(f"python {name}", "cmd", 120),
             syntax_problem=lambda path, content: None,  # what an agent writes is its own affair
             is_new=lambda path: ctx.repo.committed_text(path) is None,
         )

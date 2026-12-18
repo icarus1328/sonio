@@ -11,7 +11,7 @@ Errors have the form `{"error": {"code": "conflict", "message": "..."}}`. Invali
 | `POST /agents`, `PUT /agents/{role}`, `DELETE` | Copy an agent that writes code or tests with `{base_role, name, extra}`; change or delete a copy. `extra` is what only this agent is told |
 | `GET /projects`, `POST /projects` | List; create with `{name, objective, sources, language}`. `language` is `python`, `javascript`, `typescript`, `any` (another one, as the request says) or `null`, which lets the request decide. `sources` is a list of `{location, folder}`, at most 8: a GitHub link or the full path of a local Git repository, and the folder it gets if there are several. Answers when everything is copied |
 | `GET /projects/{id}`, `DELETE /projects/{id}` | Details; delete for good, with files and history. Refused while work is active |
-| `PATCH /projects/{id}/settings` | `{require_plan_approval, team, parallel, race, models}`. `race` lets two agents compete for each difficult task. `models` is `{escalate, start, cloud}`: go on with larger local models after failures, a small model for easy tasks, and a cloud model as the last resort. `team` uses several agents for small work too, and `parallel` (1 to 8) is how many work at the same time |
+| `PATCH /projects/{id}/settings` | `{parallel, principles, stages, budget_usd, budget_minutes, agent_models, local_only}` and older ones. `budget_usd` and `budget_minutes` are for one piece of work: when one is reached the work pauses before the next model call (0: no limit). `agent_models` is `{role: model id}` for this project, with `default` for agents without their own. `local_only` refuses cloud models for this project: work pauses if an agent has none on this computer. Older: `{require_plan_approval, team, parallel, race, models}`. `race` lets two agents compete for each difficult task. `models` is `{escalate, start, cloud}`: go on with larger local models after failures, a small model for easy tasks, and a cloud model as the last resort. `team` uses several agents for small work too, and `parallel` (1 to 8) is how many work at the same time |
 | `GET /projects/{id}/files`, `.../files/content?path=`, `.../git` | Browse files and history |
 | `POST /projects/{id}/workflows` | Start work with `{request}`. One at a time per project |
 | `GET /projects/{id}/lessons`, `DELETE /projects/{id}/lessons/{lesson}` | What went wrong in this project and what helped; forget one |
@@ -29,7 +29,8 @@ Errors have the form `{"error": {"code": "conflict", "message": "..."}}`. Invali
 | `GET /workflows/{id}/pull-request`, `POST` | What would be published, or why that is not possible; publish it with `{title, body}` |
 | `POST /approvals/{id}` | `{approved, comment}` |
 | `GET /tasks/{id}/history`, `/agent-runs/{id}/tool-calls`, `/test-runs/{id}/results`, `/commands/{id}/output` | Detailed records |
-| `GET /models`, `POST /models/refresh`, `PATCH /models/{id}` | Models and their settings |
+| `GET /models`, `POST /models/refresh`, `PATCH /models/{id}` | Models and their settings. For a cloud model also its prices in US dollars for a million tokens: `price_input`, `price_output`, `price_cache_read`, `price_cache_write` (null: the list price in `list_price`) |
+| `GET /workflows/{id}/usage` | Every model call of a piece of work with its input, cached input and output tokens, and the cost so far |
 | `POST /models/{id}/check`, `/evaluate`, `/unload` | Try, benchmark, free memory |
 | `PUT /models/roles/{role}` | `{model_id}`. The role `default` applies to all others; `null` removes a choice |
 | `GET /models/library`, `GET /models/library/{name}` | Open models on ollama.com with an estimate of what runs here; the versions of one. `?fresh=true` skips the stored copy |

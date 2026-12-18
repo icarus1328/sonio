@@ -185,7 +185,11 @@ def test_the_todo_list_is_saved_whole(broker, ws):
     assert {"run_command", "start_process", "read_process", "stop_process", "todo", "web_fetch"} <= {
         s.name for s in tools.specs
     }
-    items = [{"text": "Write the server", "state": "done"}, {"text": "Write the page", "state": "doing"}, {"text": ""}]
+    items = [
+        {"text": "Write the server", "state": "done"},
+        {"text": "Write the page", "state": "doing"},
+        {"text": "", "state": "done"},
+    ]
     done = tools.execute("todo", {"items": items})
     assert done.ok and done.text == "Saved: 2 items, 1 still to do."
     assert saved == [[{"text": "Write the server", "state": "done"}, {"text": "Write the page", "state": "pending"}]]
@@ -229,10 +233,71 @@ def test_temporary_files_are_not_made_in_the_project(broker, ws):
     assert [p.name for p in ws[0].iterdir() if p.name.startswith("tmp")] == []
 
 
-def test_a_list_that_a_model_sends_as_text_is_still_a_list():
-    from aep.tools.extras import as_list
+def test_arguments_of_the_wrong_kind_are_refused_in_words_the_model_can_act_on():
+    """A list that came as one text was once read character by character: 487 criteria."""
+    from aep.model_runtime.types import ToolSpec
+    from aep.tools.extras import TODO
+    from aep.tools.toolbox import wrong_arguments
 
-    assert as_list(["a", "b"]) == ["a", "b"]
-    assert as_list('["a", "b"]') == ["a", "b"]
-    assert as_list("[{'state': 'done', 'text': 'x'}]") == [{"state": "done", "text": "x"}]  # as Python writes it
-    assert as_list("a, b") is None and as_list(None) is None and as_list("[broken") is None
+    texts = ToolSpec(
+        "set",
+        "",
+        {
+            "type": "object",
+            "properties": {"criteria": {"type": "array", "items": {"type": "string"}}},
+            "required": ["criteria"],
+        },
+    )
+    assert wrong_arguments(texts, {"criteria": ["a", "b"]}) is None
+    assert wrong_arguments(texts, {"criteria": '["a", "b"]'}) == (
+        "`criteria` must be a list, written as a JSON array such as [..., ...], not a text. Call set again."
+    )
+    assert wrong_arguments(texts, {}) == "set needs: criteria. Call it again with all of them."
+    assert "Item 2 of `criteria` must be one text, not a list." in wrong_arguments(texts, {"criteria": ["a", ["b"]]})
+    assert wrong_arguments(TODO, {"items": [{"text": "x", "state": "done"}]}) is None
+    assert "Item 1 of `items` must be an object" in wrong_arguments(TODO, {"items": ["x"]})
+    assert "Item 1 of `items` needs: state." in wrong_arguments(TODO, {"items": [{"text": "x"}]})
+    assert "`text` in item 1 of `items` must be one text, not a list." in wrong_arguments(
+        TODO, {"items": [{"text": ["x"], "state": "done"}]}
+    )
+    number = ToolSpec("judge", "", {"type": "object", "properties": {"criterion": {"type": "integer"}}, "required": []})
+    assert wrong_arguments(number, {"criterion": "2"}) is None  # a tool reads a number from a text
+    assert wrong_arguments(number, {"criterion": [2]}) == "`criterion` cannot be a list. Call judge again."
+
+
+def test_a_commit_of_an_agent_holds_what_it_staged_and_nothing_else(broker, ws):
+    from aep.git_integration.repository import GitRepository
+
+    commit(ws[0], {"a.txt": "one\n", "src/deep/b.txt": "b\n", "gone.txt": "x\n"})
+    repo = GitRepository(ws[0])
+    shell = shell_of(broker, ws)
+    made = shell.run("echo two>>a.txt & echo new>src\\deep\\c.txt & echo later>d.txt")
+    assert made.ok, made.text
+    done = shell.run('git add a.txt src/deep/c.txt && git commit -q -m "Only two of them"')
+    assert done.ok, done.text
+    assert repo._git("log", "-1", "--format=%s").strip() == "Only two of them"
+    assert sorted(repo._git("show", "--name-only", "--format=", "HEAD").split()) == ["a.txt", "src/deep/c.txt"]
+    assert "two" in repo.committed_text("a.txt") and repo.committed_text("d.txt") is None
+    assert any("d.txt" in line for line in repo.status()), repo.status()  # written, and left out of the commit
+    gone = shell.run('git rm -q gone.txt && git commit -q -m "Without gone"')
+    assert gone.ok, gone.text
+    assert repo._git("show", "--name-only", "--format=", "HEAD").split() == ["gone.txt"]
+    assert repo.committed_text("gone.txt") is None and repo.committed_text("d.txt") is None
+    assert shell.run('git add -A && git commit -q -m "The rest"').ok
+    assert repo._git("show", "--name-only", "--format=", "HEAD").split() == ["d.txt"]
+
+
+def test_cost_counts_cached_input_at_its_own_price():
+    from aep.model_runtime.prices import Price, Usage, cost_of, priced
+
+    plain = Usage("claude-fable-5-2", True, 1_000_000, 100_000)
+    cached = Usage("claude-fable-5-2", True, 1_000_000, 100_000, cache_read=800_000, cache_write=100_000)
+    assert cost_of([plain]) == (12.0, [])
+    assert cost_of([cached])[0] == pytest.approx(0.1 * 8 + 0.8 * 0.2 + 0.1 * 10 + 0.1 * 40)  # 5.96
+    assert cost_of([Usage("qwen3.8:27b", False, 10**9, 10**9)]) == (0.0, [])  # on this computer
+    assert cost_of([Usage("deepseek-v4.1-flash", True, 1, 1)]) == (0.0, ["deepseek-v4.1-flash"])  # no price known
+    own = priced("deepseek-v4.1-flash", (0.5, 2.0, 0.05, None))
+    assert own == Price(0.5, 2.0, 0.05, 0.5)
+    assert cost_of([Usage("deepseek-v4.1-flash", True, 2_000_000, 0, 1_000_000, 0, own)]) == (0.55, [])
+    assert priced("deepseek-v4.1-flash", (None, 2.0, None, None)) is None
+    assert priced("claude-fable-5-2", (None, None, None, None)) == Price(8, 40, 0.2, 10)

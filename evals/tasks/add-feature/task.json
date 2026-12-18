@@ -1,0 +1,11 @@
+{
+  "title": "A feature across three files",
+  "request": "Add a command `remove NAME AMOUNT` to this inventory. It takes that amount out of the stock. If there is less than that, it changes nothing, prints `error: only N NAME in stock` to stderr (N is what is there, 0 for an unknown name) and ends with exit code 2. An item whose amount reaches 0 is removed. Also let `list` end with a line `TOTAL: N`, the sum of all amounts, also when the stock is empty. Add tests for all of it.",
+  "tests": [
+    "python",
+    "-m",
+    "unittest",
+    "discover",
+    "tests"
+  ]
+}

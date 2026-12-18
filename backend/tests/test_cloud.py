@@ -266,7 +266,9 @@ def test_claude_uses_tools_and_gets_its_thoughts_back(monkeypatch):
     assert result.thinking == "Hmm" and (result.prompt_tokens, result.completion_tokens) == (105, 9)
     sent, body = seen[0]
     assert sent.url.host == "api.anthropic.com" and sent.headers["authorization"] == f"Bearer {KEY}"
-    assert body["system"] == "Be good" and body["output_config"] == {"effort": "high"}
+    assert (result.cache_read_tokens, result.cache_write_tokens) == (100, 0)
+    assert body["system"] == [{"type": "text", "text": "Be good", "cache_control": {"type": "ephemeral"}}]
+    assert body["cache_control"] == {"type": "ephemeral"} and body["output_config"] == {"effort": "high"}
     assert body["thinking"]["type"] == "adaptive" and not {"temperature", "top_p"} & body.keys()
 
     said = Message("assistant", "", tool_calls=result.tool_calls, state=result.state)

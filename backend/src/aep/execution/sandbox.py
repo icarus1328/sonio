@@ -11,6 +11,7 @@ import re
 import shutil
 import zlib
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
 
 from aep.domain.errors import AepError, OperationCancelled, PolicyViolationError
@@ -22,6 +23,14 @@ _MAX_FILE_BYTES = 5_000_000
 _MAX_FILES = 500
 _STATE = "sonio-state"  # which state of the project the copy's repository shows
 _GIT_CONFIG = "[core]\n\trepositoryformatversion = 0\n\tfilemode = false\n\tbare = false\n\tignorecase = true\n"
+
+
+@dataclass(frozen=True)
+class AgentCommit:
+    """A commit that code in a container made in its copy."""
+
+    message: str
+    tree: str | None  # what it committed, if that could be read
 
 
 class Sandbox:
@@ -128,8 +137,8 @@ class Sandbox:
         marker.write_text(state, "utf-8")
         return common / "objects"
 
-    def agent_commit(self) -> str | None:
-        """The message of a commit that code in the container made since `repository`, if there is one."""
+    def agent_commit(self) -> AgentCommit | None:
+        """The commit that code in the container made since `repository`, if there is one."""
         git = self.files / ".git"
         try:
             if not self._plain(git / _STATE) or not self._plain(git / "HEAD"):
@@ -143,14 +152,69 @@ class Sandbox:
                 head = (git / name).read_text("utf-8", errors="replace").strip()
             if not re.fullmatch(r"[0-9a-f]{40}", head) or head == known:
                 return None
-            stored = git / "objects" / head[:2] / head[2:]
-            if not self._plain(stored) or stored.stat().st_size > 1_000_000:
-                return "Work of the agent"
-            content = zlib.decompressobj().decompress(stored.read_bytes(), 1_000_000)
-            message = content.partition(b"\n\n")[2].decode("utf-8", errors="replace").strip()
-            return message[:2000] or "Work of the agent"
+            content = self.stored(head, "commit", 1_000_000)
+            if content is None:
+                return AgentCommit("Work of the agent", None)
+            top, _, text = content.partition(b"\n\n")
+            message = text.decode("utf-8", errors="replace").strip()[:2000] or "Work of the agent"
+            tree = re.match(rb"tree ([0-9a-f]{40})\n", top)
+            return AgentCommit(message, tree[1].decode() if tree else None)
+        except OSError:
+            return None
+
+    def stored(self, name: str, kind: str, limit: int = 20_000_000) -> bytes | None:
+        """An object of the copy's repository, read as a plain file: Git is never run there. None if it is not
+        there as a file of its own, is of another kind, or is larger than the limit."""
+        if not re.fullmatch(r"[0-9a-f]{40}", name):
+            return None
+        file = self.files / ".git" / "objects" / name[:2] / name[2:]
+        try:
+            if not self._plain(file) or file.stat().st_size > limit:
+                return None
+            reader = zlib.decompressobj()
+            data = reader.decompress(file.read_bytes(), limit + 64)
+            if reader.unconsumed_tail:
+                return None  # more than the limit
         except (OSError, zlib.error):
             return None
+        head, found, content = data.partition(b"\0")
+        if not found or head != f"{kind} {len(content)}".encode():
+            return None
+        return content
+
+    def committed(
+        self, tree: str, known: Callable[[str], dict[str, tuple[str, str]] | None]
+    ) -> dict[str, tuple[str, str]] | None:
+        """Every file of a tree that code in the container committed, as path: (mode, object). Folders that the
+        commit did not change are not in the copy: `known` lists those from the history of the project."""
+        files: dict[str, tuple[str, str]] = {}
+        todo = [("", tree)]
+        while todo:
+            folder, name = todo.pop()
+            data = self.stored(name, "tree", 5_000_000)
+            if data is None:
+                rest = known(name)
+                if rest is None:
+                    return None
+                files |= {f"{folder}{path}": entry for path, entry in rest.items()}
+                continue
+            while data:
+                head, found, more = data.partition(b"\0")
+                mode, _, raw = head.partition(b" ")
+                if not found or len(more) < 20 or not raw:
+                    return None
+                try:
+                    path = folder + raw.decode("utf-8")
+                except UnicodeDecodeError:
+                    return None
+                entry, data = more[:20].hex(), more[20:]
+                if mode == b"40000":
+                    todo.append((f"{path}/", entry))
+                else:
+                    files[path] = (mode.decode("ascii", errors="replace"), entry)
+                if len(files) > 200_000:
+                    return None
+        return files
 
     def _plain(self, path: Path) -> bool:
         """Whether a file is really in the copy, and not a link that leads somewhere else."""

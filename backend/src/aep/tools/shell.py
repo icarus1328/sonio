@@ -16,6 +16,7 @@ from pathlib import Path
 
 from aep.domain.errors import AepError, OperationCancelled, PolicyViolationError
 from aep.execution.broker import ExecutionBroker
+from aep.execution.paths import resolve_in_workspace
 from aep.execution.policy import check_line
 from aep.git_integration.repository import GitRepository
 from aep.observability.events import Scope
@@ -125,13 +126,31 @@ class AgentShell:
     def _adopt_commit(self) -> None:
         """If the agent made a commit in its copy, make the same one in the project, with its message.
 
-        The files are in the project already. The commit of the copy itself is not taken over: nothing that code in a
-        container did to a repository is trusted.
+        The commit of the copy itself is not taken over: nothing that code in a container did to a repository is
+        trusted. Its files are read one by one and committed here, so the commit holds what the agent staged and
+        nothing else.
         """
         if self._keep is None:
             return
-        if message := self._broker.sandbox(self._workspace).agent_commit():
-            GitRepository(self._workspace).commit_all(message)
+        sandbox = self._broker.sandbox(self._workspace)
+        commit = sandbox.agent_commit()
+        if commit is None:
+            return
+        repository = GitRepository(self._workspace)
+        # Exactly what the agent committed, built again from the files it stored. What it left out stays uncommitted.
+        files = sandbox.committed(commit.tree, repository.files_of) if commit.tree else None
+        before = repository.files_of("HEAD") or {}
+        removed = before.keys() - (files or {}).keys()
+        changed = {path for path, entry in (files or {}).items() if before.get(path) != entry} | removed
+        if files is not None and all(self._keep(path) for path in changed):
+            if repository.commit_exactly(commit.message, commit.tree or "", files, lambda n: sandbox.stored(n, "blob")):
+                for path in removed:  # what it removed with the commit is gone here as well
+                    try:
+                        resolve_in_workspace(self._workspace, path).unlink(missing_ok=True)
+                    except (OSError, PolicyViolationError):
+                        pass
+                return
+        repository.commit_all(commit.message)  # it could not be read, for example after `git gc`: everything then
 
     def _place(self) -> Path:
         place = self._broker.sandbox(self._workspace).home / "sonio" / self._key

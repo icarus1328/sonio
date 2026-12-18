@@ -71,12 +71,24 @@ class ModelOutputError(AepError):
     http_status = 502
 
 
-class BudgetUsedUp(AepError):
-    """The money or the time that the developer allowed for a piece of work is used up. It waits for them."""
+class WaitsForDeveloper(AepError):
+    """Work cannot go on until the developer does something. It is paused, and every agent keeps its place."""
 
-    code = "budget_used_up"
+    code = "waits_for_developer"
     http_status = 409
     pauses = True  # the agent goes on from where it was
+
+
+class BudgetUsedUp(WaitsForDeveloper):
+    """The money or the time that the developer allowed for a piece of work is used up."""
+
+    code = "budget_used_up"
+
+
+class ModelKeepsFailing(WaitsForDeveloper):
+    """A model failed again and again, or cannot be used at all."""
+
+    code = "model_keeps_failing"
 
 
 class ApprovalRequired(Exception):

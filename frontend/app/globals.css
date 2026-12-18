@@ -379,3 +379,8 @@ progress::-moz-progress-bar { background: var(--accent); }
 @media (max-width: 340px) { .nav a { font-size: 10.5px; padding: 2px; } }
 @media (max-height: 520px) { .topbar, .composer { position: static; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+/* What work has cost, and the models of a project */
+.spent strong { font-weight: 600; }
+.spent.near strong { color: var(--warn); }
+.models-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px 16px; }

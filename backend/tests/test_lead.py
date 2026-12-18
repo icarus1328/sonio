@@ -12,8 +12,22 @@ from scripted import ScriptedProvider, call
 from sqlalchemy import select
 
 from aep.application.container import Container
-from aep.database.models import AcceptanceCriterion, AgentRun, Event, Evidence, Stage, Task, TestRun, Workflow
+from aep.database.models import (
+    AcceptanceCriterion,
+    AgentRun,
+    ChangeSet,
+    Event,
+    Evidence,
+    ModelCall,
+    ModelConfiguration,
+    Stage,
+    Task,
+    TestRun,
+    Workflow,
+)
+from aep.domain.errors import ProviderUnavailableError
 from aep.git_integration.repository import GitRepository
+from aep.model_runtime.types import ToolInvocation
 from aep.orchestration.lead import read_verification
 from aep.orchestration.stages import split_into_stages
 
@@ -90,9 +104,12 @@ def test_a_lead_does_small_work_alone_and_the_verify_agent_decides(make, provide
     provider.script(
         LEAD,
         call("set_criteria", criteria="add 2 3 prints 5"),  # refused: one text is not a list of criteria
-        call("set_criteria", criteria='["add 2 3 prints 5"]'),  # a list as text, as some models send it
+        call("set_criteria", criteria='["add 2 3 prints 5"]'),  # refused as well: a list as text is not a list
+        call("set_criteria", criteria=["add 2 3 prints 5"]),
         write("add.bat", ADD),
         call("run_command", command="add.bat 2 3"),
+        ToolInvocation("start_process", {"name": "waiting", "command": "ping -n 60 127.0.0.1"}),
+        call("run_script", code="print(6 * 7)"),  # while a program of the agent runs: it must not wait for that
         says("Done: add.bat adds two numbers."),
     )
     provider.script(
@@ -116,6 +133,10 @@ def test_a_lead_does_small_work_alone_and_the_verify_agent_decides(make, provide
     assert any(text.strip().startswith("5") or "\n5" in text for text in seen)  # the command really ran
     repo = GitRepository(c.projects.workspace(project))
     assert "add.bat" in repo.tracked_files() and any(f.startswith("docs/delivery/") for f in repo.tracked_files())
+    assert any(text.strip().startswith("42") for text in seen)
+    refused = [text for text in seen if "must be a list" in text]
+    assert len(set(refused)) == 1 and len(refused) > 1 and "not a text. Call set_criteria again." in refused[0]
+    assert len(rows(c, ModelCall, wf.id)) == sum(r.inference_calls for r in rows(c, AgentRun, wf.id)) == 12
     lead = prompts(provider, LEAD)[0]
     assert "Build something that adds two numbers" in lead and "backend_engineer: Leibniz" in lead
     assert "This is a new, empty project." in lead
@@ -146,6 +167,10 @@ def test_the_lead_hands_out_tasks_that_are_done_at_the_same_time(make, provider)
         write("plan.txt", "two parts"),
         call("hand_out_tasks", tasks=[{"title": "x", "agent": "nobody", "instructions": "y"}]),  # refused
         call("hand_out_tasks", tasks=tasks),
+        call("merge_task", task=7),  # refused: there is no such task
+        call("merge_task", task=1),
+        call("merge_task", task=2),
+        call("merge_task", task=2),  # refused: it is in the project already
         says("Both parts are there."),
     )
     provider.script(BACKEND, *[worker("server.txt")] * 2)
@@ -167,8 +192,13 @@ def test_the_lead_hands_out_tasks_that_are_done_at_the_same_time(make, provider)
         m.content for r in provider.requests if LEAD in r.messages[0].content for m in r.messages if m.role == "tool"
     ]
     assert any("There is no agent 'nobody'" in text for text in back)
-    report = next(text for text in back if "## The server (backend_engineer)" in text)
+    report = next(text for text in back if "## Task 1: The server (backend_engineer)" in text)
     assert "I wrote server.txt." in report and "I wrote page.txt." in report
+    # The lead brings the work in. Nothing is merged for it.
+    assert "not in the project yet. It changed 1 files: server.txt. Bring it in with merge_task 1." in report
+    assert any("There is no finished task 7. Not merged yet: 1, 2." in text for text in back)
+    assert any("Task 2 is merged into the project: 1 files." in text for text in back)
+    assert any("Task 2 is in the project already." in text for text in back)
     backend = prompts(provider, BACKEND)[0]
     assert (
         "Your task: The server\nWrite server.txt" in backend and "plan.txt" in backend
@@ -176,6 +206,46 @@ def test_the_lead_hands_out_tasks_that_are_done_at_the_same_time(make, provider)
     assert list(c.broker.worktrees(c.projects.workspace(project)).iterdir()) == []
     runs = [r for r in rows(c, AgentRun, wf.id) if r.role.endswith("_engineer")]
     assert len(runs) == 2 and runs[0].created_at < runs[1].finished_at and runs[1].created_at < runs[0].finished_at
+
+
+@network
+def test_the_lead_decides_what_stays_where_two_agents_changed_the_same_lines(make, provider):
+    c = make()
+    tasks = [
+        {"title": "Red", "agent": "backend_engineer", "instructions": "Make the colour red."},
+        {"title": "Blue", "agent": "frontend_engineer", "instructions": "Make the colour blue."},
+    ]
+    provider.script(
+        LEAD,
+        write("colour.txt", "none\n"),
+        call("hand_out_tasks", tasks=tasks),
+        call("merge_task", task=1),
+        call("merge_task", task=2),  # refused: both changed the same line
+        call("merge_task", task=2, clashes="markers"),
+        call("read_file", path="colour.txt"),
+        write("colour.txt", "purple\n"),
+        says("Both colours are in."),
+    )
+    provider.script(BACKEND, write("colour.txt", "red\n"), says("It is red."))
+    provider.script(FRONTEND, write("colour.txt", "blue\n"), write("other.txt", "x\n"), says("It is blue."))
+    provider.script(VERIFIER, says("It has a colour."))
+    project = c.projects.create("Colours")
+    wf = c.workflows.create(project.id, "Give the project a colour in colour.txt")
+    done = wait(c, wf.id)
+    assert (done.status, done.verdict, done.error) == ("COMPLETED", "VERIFIED", None)
+    back = [
+        m.content for r in provider.requests if LEAD in r.messages[0].content for m in r.messages if m.role == "tool"
+    ]
+    assert any("Nothing was merged: task 2 and the project changed the same lines in colour.txt" in t for t in back)
+    assert any("These files clashed and hold both versions" in text for text in back)
+    both = next(text for text in back if "<<<<<<<" in text and "=======" in text)  # what the lead read in the file
+    assert "red" in both and "blue" in both and ">>>>>>>" in both
+    workspace = c.projects.workspace(project)
+    assert (workspace / "colour.txt").read_text("utf-8") == "purple\n" and (workspace / "other.txt").is_file()
+    with c.db.session() as s:
+        events = set(s.scalars(select(Event.type).where(Event.workflow_id == wf.id)))
+    assert {"task.merged", "task.clash"} <= events
+    assert [len(x.files) for x in rows(c, ChangeSet, wf.id)] == [1, 2]
 
 
 @network
@@ -337,3 +407,56 @@ def test_work_waits_when_its_budget_is_used_up(make, provider):
     c.workflows.resume(wf.id)
     assert wait(c, wf.id).verdict == "VERIFIED"
     assert len([r for r in rows(c, AgentRun, wf.id) if r.role == "lead"]) == 1
+
+
+@network
+def test_work_waits_when_a_model_keeps_failing(make, provider):
+    c = make()
+    down = ProviderUnavailableError("The model runtime does not answer.")
+    provider.script(LEAD, write("a.txt", "a"), down, down, down)
+    project = c.projects.create("Letters")
+    wf = c.workflows.create(project.id, "Write the file a.txt")
+    paused = wait(c, wf.id, "PAUSED", "FAILED", "COMPLETED")
+    assert paused.status == "PAUSED"
+    with c.db.session() as s:
+        said = list(s.scalars(select(Event.message).where(Event.workflow_id == wf.id)))
+    assert any("scripted-model keeps failing. The model runtime does not answer." in text for text in said)
+    assert "Choose Resume to try again" in paused.error  # the developer is told on the page of the project
+    provider.script(LEAD, says("Done."))
+    provider.script(VERIFIER, says("It is there."))
+    c.workflows.resume(wf.id)
+    assert wait(c, wf.id).verdict == "VERIFIED"
+    leads = [r for r in rows(c, AgentRun, wf.id) if r.role == "lead"]
+    assert (
+        len(leads) == 1 and (c.projects.workspace(project) / "a.txt").is_file()
+    )  # it went on, and did not start again
+
+
+@network
+def test_a_project_gives_its_agents_models_of_its_own_and_can_stay_on_this_computer(make, provider):
+    c = make()
+    with c.db.session() as s:
+        other = ModelConfiguration(provider="scripted", model_ref="other-model", supports_tools=True, max_context=32768)
+        s.add(other)
+        s.flush()
+        other_id = other.id
+    provider.script(LEAD, write("a.txt", "a"), says("Done."))
+    provider.script(VERIFIER, says("It is there."))
+    project = c.projects.create("Letters")
+    c.projects.update_settings(project.id, {"agent_models": {"verifier": other_id}, "local_only": True})
+    c.models.cloud = {"scripted": "A provider far away"}  # as if every model here ran somewhere else
+    wf = c.workflows.create(project.id, "Write the file a.txt")
+    paused = wait(c, wf.id, "PAUSED", "FAILED", "COMPLETED")
+    assert paused.status == "PAUSED" and rows(c, AgentRun, wf.id) == []  # nothing was sent anywhere
+    with c.db.session() as s:
+        said = list(s.scalars(select(Event.message).where(Event.workflow_id == wf.id)))
+    assert any(
+        "uses only models on this computer, but Marcus Aurelius (Lead) is set to scripted-model" in t for t in said
+    )
+    c.models.cloud = {}
+    c.workflows.resume(wf.id)
+    assert wait(c, wf.id).verdict == "VERIFIED"
+    assert {r.role: r.model_ref for r in rows(c, AgentRun, wf.id)} == {
+        "lead": "scripted-model",
+        "verifier": "other-model",
+    }

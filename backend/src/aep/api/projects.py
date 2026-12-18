@@ -44,6 +44,9 @@ class ProjectSettings(BaseModel):
     budget_usd: float | None = Field(None, ge=0)  # for one piece of work. 0 or nothing: no limit
     budget_minutes: float | None = Field(None, ge=0)
     stages: bool | None = None  # build a requirement with several user stories one story after the other
+    # Which model an agent uses in this project, as role: id of the model. "default" is for agents without their own.
+    agent_models: dict[str, str] | None = None
+    local_only: bool | None = None  # nothing of this project is sent to a cloud model
     models: ModelSteps | None = None
 
 
@@ -109,6 +112,25 @@ def update_settings(project_id: str, body: ProjectSettings, c: ContainerDep) -> 
             raise InvalidInputError("Only a model on this computer can do the easy tasks here.")
         if steps.cloud and c.models.get(steps.cloud).provider not in c.models.cloud:
             raise InvalidInputError("Choose a model of a connected cloud provider.")
+    chosen = body.agent_models
+    if chosen is not None:
+        roles = {d.role for d in c.roles.definitions()} | {"default"}
+        chosen = changes["agent_models"] = {role: model for role, model in chosen.items() if model}
+        for role, model_id in chosen.items():
+            model = c.models.get(model_id)
+            if role not in roles:
+                raise InvalidInputError(f"There is no agent '{role}'.")
+            if not model.installed or not model.supports_tools:
+                raise InvalidInputError(f"{model.model_ref} is not installed or cannot call tools, which agents need.")
+    settings = {**c.projects.get(project_id).settings, **changes}
+    if settings.get("local_only"):
+        for role, model_id in (settings.get("agent_models") or {}).items():
+            model = c.models.get(model_id)
+            if model.provider in c.models.cloud:
+                raise InvalidInputError(
+                    f"This project uses only models on this computer, and {model.model_ref} for {role} is not one. "
+                    "Choose another model for it first."
+                )
     return as_dict(c.projects.update_settings(project_id, changes))
 
 

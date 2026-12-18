@@ -79,8 +79,8 @@ SPECS = {
         _spec(
             "run_script",
             "Run a short Python script and return what it prints. Use it to calculate expected values and to see what "
-            "code really does, instead of working things out in your head. It runs in a temporary copy of the "
-            "project: changes it makes to files are discarded.",
+            "code really does, instead of working things out in your head. It runs where your commands run, so it "
+            "reaches a server that you started.",
             code="The script, as if it were a file in the project root. Print what you want to know",
         ),
         _spec("finish", "Report that the task is done.", summary="What you did, in one or two sentences"),
@@ -98,6 +98,58 @@ def _renamed(spec: ToolSpec, arguments: dict[str, Any]) -> dict[str, Any]:
     if len(missing) == 1 and len(unknown) == 1:
         return {missing[0] if k == unknown[0] else k: v for k, v in arguments.items()}
     return arguments
+
+
+_KINDS: dict[str, tuple[type, str]] = {
+    "array": (list, "a list, written as a JSON array such as [..., ...]"),
+    "object": (dict, "an object with named values"),
+    "string": (str, "one text"),
+}
+
+
+def _named(value: object) -> str:
+    return {str: "a text", list: "a list", dict: "an object", bool: "true or false"}.get(type(value), "a number")
+
+
+def wrong_arguments(spec: ToolSpec, arguments: dict[str, Any]) -> str | None:
+    """What is wrong with the arguments of a call, in words that let the model call again correctly. None if nothing.
+
+    A list that arrives as text is refused and not guessed at: read as it is, every character would be an item.
+    """
+    properties = spec.parameters.get("properties", {})
+    missing = [k for k in spec.parameters.get("required", []) if arguments.get(k) is None]
+    if missing:
+        return f"{spec.name} needs: {', '.join(missing)}. Call it again with all of them."
+    for name, value in arguments.items():
+        schema = properties.get(name)
+        if schema is None or value is None:
+            continue
+        if problem := _wrong(f"`{name}`", value, schema):
+            return f"{problem} Call {spec.name} again."
+    return None
+
+
+def _wrong(name: str, value: object, schema: dict[str, Any]) -> str | None:
+    kind = schema.get("type")
+    wanted = _KINDS.get(str(kind))
+    if wanted is None:  # numbers and true or false: a tool reads them from a text as well
+        return f"{name} cannot be {_named(value)}." if isinstance(value, list | dict) else None
+    if not isinstance(value, wanted[0]):
+        if kind == "string" and isinstance(value, int | float):
+            return None
+        return f"{name} must be {wanted[1]}, not {_named(value)}."
+    if isinstance(value, list) and isinstance(schema.get("items"), dict):
+        for number, item in enumerate(value, 1):
+            if problem := _wrong(f"Item {number} of {name}", item, schema["items"]):
+                return problem
+    if isinstance(value, dict):
+        if missing := [k for k in schema.get("required", []) if value.get(k) is None]:
+            return f"{name} needs: {', '.join(missing)}."
+        for key, inner in value.items():
+            if key in schema.get("properties", {}) and inner is not None:
+                if problem := _wrong(f"`{key}` in {name[0].lower()}{name[1:]}", inner, schema["properties"][key]):
+                    return problem
+    return None
 
 
 def _glob(pattern: str) -> re.Pattern[str]:
@@ -145,7 +197,8 @@ Extra = Mapping[str, tuple[ToolSpec, Callable[[dict[str, Any]], ToolResult]]]
 
 class Toolbox:
     def __init__(self, workspace: Path, permissions: Permissions, actions: Actions, extra: Extra | None = None) -> None:
-        """`extra` are tools of one kind of agent, such as handing out tasks. They get their arguments as they are."""
+        """`extra` are tools of one kind of agent, such as handing out tasks. Their arguments are checked against
+        what the tool says it takes, and then given to it as they are."""
         self._workspace = workspace
         self._permissions = permissions
         self._actions = actions
@@ -161,8 +214,12 @@ class Toolbox:
     def execute(self, name: str, arguments: dict[str, Any]) -> ToolResult:
         """Run one tool call. Problems the model can fix are returned to it, not raised."""
         if name in self._extra:
+            spec, run = self._extra[name]
+            arguments = _renamed(spec, arguments)
+            if problem := wrong_arguments(spec, arguments):
+                return ToolResult(False, problem)
             try:
-                return self._extra[name][1](arguments)
+                return run(arguments)
             except PolicyViolationError as exc:
                 return ToolResult(False, exc.message)
         if name not in SPECS or name not in self._permissions.tools:

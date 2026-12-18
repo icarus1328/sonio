@@ -6,6 +6,8 @@ import { Empty, ErrorNote, Status } from "@/components/ui";
 import { RunProgram } from "@/components/RunProgram";
 import { Core } from "@/components/Core";
 import { TeamChoice } from "@/components/TeamChoice";
+import { ProjectSettings } from "@/components/ProjectSettings";
+import { Spent } from "@/components/Spent";
 import { Timeline } from "@/components/workspace/Timeline";
 import { Changes, Files } from "@/components/workspace/Code";
 import { Agents, Execution } from "@/components/workspace/Execution";
@@ -168,6 +170,7 @@ export default function Workspace() {
             <div className="row">
               <Status value={w.status === "COMPLETED" && w.verdict ? w.verdict : w.status} />
               <span className="muted small num">{elapsed(w, now)}</span>
+              {w.spent && w.agent_runs.length > 0 && <Spent spent={w.spent} settings={p.settings} />}
               {!busy && <RunProgram projectId={id} projectName={p.name} />}
               <Controls workflow={w} baseBranch={p.base_branch} fromGitHub={p.sources.some((s) => s.location.startsWith("https://github.com/"))} onDone={reload} />
             </div>
@@ -201,6 +204,7 @@ export default function Workspace() {
       {w && <Dialogue key={w.id} workflow={w} onDone={reload} />}
       {!workflowId && <Empty>No work has been started in this project.</Empty>}
       {!busy && <NextRequest project={p} onDone={reload} />}
+      <ProjectSettings key={JSON.stringify(p.settings)} project={p} onDone={reload} />
       {w && (
         <>
           <div className="tabs" role="tablist" aria-label="Workspace">

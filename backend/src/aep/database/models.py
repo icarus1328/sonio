@@ -269,12 +269,30 @@ class AgentRun(_Id, Base):
     inference_calls: Mapped[int] = mapped_column(default=0)
     prompt_tokens: Mapped[int] = mapped_column(default=0)
     completion_tokens: Mapped[int] = mapped_column(default=0)
+    # Parts of prompt_tokens that the provider read from its cache or wrote to it: they have other prices.
+    cache_read_tokens: Mapped[int] = mapped_column(default=0, server_default=text("0"))
+    cache_write_tokens: Mapped[int] = mapped_column(default=0, server_default=text("0"))
     inference_ms: Mapped[int] = mapped_column(BigInteger, default=0)
     transcript_path: Mapped[str | None]
     finished_at: Mapped[datetime | None]
     __table_args__ = (
         CheckConstraint(_in("status", ["RUNNING", "FINISHED", "FAILED", "CANCELLED", "INTERRUPTED"]), name="status"),
     )
+
+
+class ModelCall(_Id, Base):
+    """One call of a model by an agent, with what it used."""
+
+    __tablename__ = "model_calls"
+    agent_run_id: Mapped[str] = _fk("agent_runs.id")
+    workflow_id: Mapped[str | None] = _fk("workflows.id")
+    sequence: Mapped[int]
+    model_ref: Mapped[str]
+    prompt_tokens: Mapped[int]  # everything that was sent, cached or not
+    cache_read_tokens: Mapped[int]
+    cache_write_tokens: Mapped[int]
+    completion_tokens: Mapped[int]
+    duration_ms: Mapped[int]
 
 
 class ToolCall(_Id, Base):
@@ -435,6 +453,11 @@ class ModelConfiguration(_Id, Base):
     # Whether agents on this model get the working methods in agents/skills.py.
     use_skills: Mapped[bool] = mapped_column(default=True, server_default=true())
     chat_template: Mapped[str | None]
+    # US dollars for a million tokens, as the developer set them. None: the list price in model_runtime/prices.py.
+    price_input: Mapped[float | None] = mapped_column(Float)
+    price_output: Mapped[float | None] = mapped_column(Float)
+    price_cache_read: Mapped[float | None] = mapped_column(Float)
+    price_cache_write: Mapped[float | None] = mapped_column(Float)
     installed: Mapped[bool] = mapped_column(default=True)
     __table_args__ = (UniqueConstraint("provider", "model_ref"),)
 

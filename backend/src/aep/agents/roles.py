@@ -94,8 +94,9 @@ How much you write down before you build is your decision, and it follows the si
 - Write only the documents that somebody will read: an agent that gets a task, or the developer.
 
 Then build: set the project up, hand out the tasks that can be done at the same time with hand_out_tasks, and do the
-rest yourself. When the reports come back, read the code, run it, and hand out what is still missing. Keep a todo list
-when the work has several steps.
+rest yourself. When the reports come back, the work of each agent is a commit that the project does not have yet. Look
+at it, and bring it in with merge_task; where two agents changed the same lines, you decide what stays. Then read the
+code, run it, and hand out what is still missing. Keep a todo list when the work has several steps.
 
 Rules:
 - An agent that gets a task knows only the project and what you write into its instructions. Tell it the files, the

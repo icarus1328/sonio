@@ -44,6 +44,22 @@ function Settings({ model, onSaved }: { model: Model; onSaved: () => void }) {
   const [effort, setEffort] = useState(known(model.reasoning_effort));
   const [careful, setCareful] = useState(known(model.careful_effort));
   const [skills, setSkills] = useState(model.use_skills);
+  const own = (value: number | null) => (value === null ? "" : String(value));
+  const [prices, setPrices] = useState({
+    price_input: own(model.price_input), price_output: own(model.price_output),
+    price_cache_read: own(model.price_cache_read), price_cache_write: own(model.price_cache_write),
+  });
+  const listed = model.list_price;
+  const price = (key: keyof typeof prices, label: string, list: number | undefined) => (
+    <label className="field">
+      <span>{label}</span>
+      <input
+        type="number" min={0} step="any" value={prices[key]}
+        placeholder={list === undefined ? "Not known" : String(list)}
+        onChange={(e) => setPrices({ ...prices, [key]: e.target.value })}
+      />
+    </label>
+  );
   const { busy, error, run } = useAction(onSaved);
   return (
     <form
@@ -56,6 +72,7 @@ function Settings({ model, onSaved }: { model: Model; onSaved: () => void }) {
             max_output_tokens: Number(output),
             temperature: Number(temperature),
             use_skills: skills,
+            ...(model.cloud ? Object.fromEntries(Object.entries(prices).map(([k, v]) => [k, v.trim() === "" ? null : Number(v)])) : {}),
             ...(model.supports_thinking ? { reasoning_effort: effort || null, careful_effort: careful || null } : {}),
           }),
         );
@@ -92,6 +109,21 @@ function Settings({ model, onSaved }: { model: Model; onSaved: () => void }) {
           <span className="muted">Taskforce shows them. They add up to 500 tokens to the instructions. Benchmarks run without them.</span>
         </span>
       </label>
+      {model.cloud && (
+        <>
+          <div className="row" style={{ alignItems: "end" }}>
+            {price("price_input", "Price of input, $ for a million tokens", listed?.input)}
+            {price("price_output", "Price of output", listed?.output)}
+            {price("price_cache_read", "Input read from the cache", listed?.cache_read)}
+            {price("price_cache_write", "Input written to the cache", listed?.cache_write)}
+          </div>
+          <p className="muted small">
+            {listed
+              ? "Sonio works out the cost of work with these. An empty field uses the list price shown in grey, which can be out of date."
+              : "Sonio knows no price for this model, so its work is shown without a cost and a money budget cannot stop it. Enter the prices of the provider."}
+          </p>
+        </>
+      )}
       <p className="muted small">{model.fit.message}</p>
       <ErrorNote>{error}</ErrorNote>
     </form>

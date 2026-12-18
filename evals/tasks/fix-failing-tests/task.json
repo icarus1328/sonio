@@ -1,0 +1,11 @@
+{
+  "title": "Fix failing tests",
+  "request": "The tests of this project fail. Find out why and fix the code so that all tests pass. Do not change the tests.",
+  "tests": [
+    "python",
+    "-m",
+    "unittest",
+    "discover",
+    "tests"
+  ]
+}
