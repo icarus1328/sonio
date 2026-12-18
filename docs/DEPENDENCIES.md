@@ -19,6 +19,7 @@ Direct dependencies, at the pinned versions, with the license each package decla
 | httpx | 0.29.0 | BSD-3-Clause |
 | anthropic | 2.22.0 | MIT |
 | psutil | 7.2.2 | BSD-3-Clause |
+| websockets | 17.4 | BSD-3-Clause |
 | pywin32 | 312 | Python Software Foundation License |
 | pytest | 9.2.0 | MIT |
 | pytest-cov | 7.1.0 | MIT |

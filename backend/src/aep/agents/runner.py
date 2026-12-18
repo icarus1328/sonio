@@ -7,24 +7,34 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any, Protocol, TypeVar
 
 from pydantic import BaseModel
+from sqlalchemy import select
 
 from aep.agents.loop import CHARS_PER_TOKEN, run_tool_loop
 from aep.agents.registry import AgentRegistry
 from aep.agents.skills import CAREFUL, Activity, Guide, guide_for, instructions_with
 from aep.config import Settings
-from aep.database.models import AgentDefinition, AgentRun, ModelConfiguration, ToolCall, new_id, utcnow
+from aep.database.models import AgentDefinition, AgentRun, Instruction, ModelConfiguration, ToolCall, new_id, utcnow
 from aep.database.session import Database
 from aep.domain.errors import ApprovalRequired, OperationCancelled
 from aep.model_runtime.gateway import ModelGateway, effort_after
-from aep.model_runtime.types import Cancelled, ChatResult, Message, ToolInvocation
+from aep.model_runtime.types import Cancelled, ChatResult, Message, ToolInvocation, ToolSpec
 from aep.observability.events import EventLog, Scope
-from aep.tools.toolbox import Toolbox, ToolResult
+from aep.tools.toolbox import ToolResult
 
 log = logging.getLogger(__name__)
 T = TypeVar("T", bound=BaseModel)
+
+
+class Tools(Protocol):
+    """What an agent can do: usually a Toolbox."""
+
+    @property
+    def specs(self) -> list[ToolSpec]: ...
+
+    def execute(self, name: str, arguments: dict[str, Any]) -> ToolResult: ...
 
 
 class AgentSession:
@@ -50,6 +60,7 @@ class AgentSession:
         self._cancelled = cancelled
         self._transcript = transcript
         self._sequence = 0
+        self._heard = utcnow()
         self.summary: str | None = None
         self.finished = False  # whether work() ended because the agent said so
 
@@ -74,9 +85,24 @@ class AgentSession:
             run.inference_ms += result.total_ms
 
     def _system(self, *, tools: bool) -> Message:
-        """The debugging engineer works with tools first and then states its diagnosis, which needs no method."""
-        guide = self._guide if self._guide and self._guide.uses_tools == tools else None
-        return Message("system", instructions_with(self.definition.instructions, guide))
+        return Message("system", instructions_with(self.definition.instructions, self._guide))
+
+    def _said_meanwhile(self) -> str | None:
+        """What the developer said to this agent, or to all of them, since it last looked."""
+        with self._runner.db.session() as s:
+            mine = Instruction.task_id.is_(None) | (Instruction.task_id == self.scope.task_id)
+            new = (Instruction.workflow_id == self.scope.workflow_id) & (Instruction.created_at > self._heard)
+            found = list(s.scalars(select(Instruction).where(mine, new).order_by(Instruction.created_at)))
+        if not found:
+            return None
+        self._heard = found[-1].created_at
+        said = "\n".join(f"- {i.text}" for i in found)
+        self._write_transcript("developer", text=said)
+        self._runner.events.emit("agent.heard", f"{self.definition.title} read your message", self.scope)
+        return (
+            f"The developer says now:\n{said}\nThis comes before the specification where they differ. Take it into "
+            "account in your task, also in what you have already written, and continue with a tool call."
+        )
 
     def structured(self, prompt: str, schema: type[T], validate: Callable[[T], None] | None = None) -> T:
         messages = [self._system(tools=False), Message("user", prompt)]
@@ -92,7 +118,7 @@ class AgentSession:
             reasoning_effort=self._effort,
         )
 
-    def work(self, prompt: str, toolbox: Toolbox, *, max_steps: int, temperature: float | None = None) -> str:
+    def work(self, prompt: str, toolbox: Tools, *, max_steps: int, temperature: float | None = None) -> str:
         """Let the agent use tools until it finishes. Its claim to be finished is not verification."""
         messages = [self._system(tools=True), Message("user", prompt)]
         self._write_transcript("prompt", messages=[m.__dict__ for m in messages])
@@ -102,6 +128,8 @@ class AgentSession:
 
         def chat(conversation: list[Message]) -> ChatResult:
             nonlocal effort
+            if said := self._said_meanwhile():
+                conversation.append(Message("user", said))
             result = self._runner.gateway.chat(
                 self.model,
                 conversation,
@@ -117,11 +145,18 @@ class AgentSession:
 
         names = {s.name for s in toolbox.specs}
         self.finished = False
-        summary = run_tool_loop(messages, chat, lambda call: self._execute(toolbox, call), names, max_steps, budget)
+        while True:
+            summary = run_tool_loop(messages, chat, lambda call: self._execute(toolbox, call), names, max_steps, budget)
+            if (said := self._said_meanwhile()) is None:
+                break
+            last = next(n for n in range(len(messages) - 1, -1, -1) if messages[n].role == "assistant")
+            for call in messages[last].tool_calls[len(messages) - last - 1 :]:  # every call needs an answer
+                messages.append(Message("tool", "Not finished yet.", tool_name=call.name, tool_call_id=call.id))
+            messages.append(Message("user", said))
         self.finished = True
         return summary
 
-    def _execute(self, toolbox: Toolbox, call: ToolInvocation) -> ToolResult:
+    def _execute(self, toolbox: Tools, call: ToolInvocation) -> ToolResult:
         started = time.monotonic()
         outcome = toolbox.execute(call.name, call.arguments)
         self._sequence += 1
@@ -167,10 +202,16 @@ class AgentRunner:
 
     @contextmanager
     def session(
-        self, role: str, activity: Activity, purpose: str, scope: Scope, cancelled: Cancelled
+        self,
+        role: str,
+        activity: Activity,
+        purpose: str,
+        scope: Scope,
+        cancelled: Cancelled,
+        model: ModelConfiguration | None = None,
     ) -> Iterator[AgentSession]:
         definition = self.registry.get(role)
-        model = self.gateway.registry.for_role(role)
+        model = model or self.gateway.registry.for_role(role)
         guide = guide_for(activity) if model.use_skills else None
         effort = (model.careful_effort if activity in CAREFUL else None) or model.reasoning_effort
         run_id = new_id()

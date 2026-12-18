@@ -52,18 +52,14 @@ export function elapsed(workflow: WorkflowSummary, now: number): string {
 
 /** The phases of a workflow and which graph stages belong to each. */
 export const PHASES = [
-  { name: "Specify", stages: ["prepare", "requirements"] },
-  { name: "Design", stages: ["architecture", "environment", "plan", "approve_plan"] },
-  { name: "Build", stages: ["dispatch", "implement", "verify", "repair", "team"] },
-  { name: "Review", stages: ["review", "address_review", "trial", "fix_trial"] },
-  { name: "Verify", stages: ["final_verify", "report"] },
+  { name: "Prepare", stages: ["prepare"] },
+  { name: "Build", stages: ["lead"] },
+  { name: "Verify", stages: ["verify"] },
+  { name: "Report", stages: ["report"] },
 ];
 export const STAGE_TEXT: Record<string, string> = {
-  queued: "Waiting to start", prepare: "Preparing the workspace", requirements: "Analysing requirements",
-  architecture: "Designing the architecture", environment: "Setting up the environment", plan: "Planning the work",
-  approve_plan: "Checking plan approval", dispatch: "Choosing the next task", implement: "Implementing",
-  verify: "Verifying a task", repair: "Repairing a failure", team: "Several agents work at the same time", review: "Reviewing the change",
-  address_review: "Addressing review findings", trial: "Trying out the program", fix_trial: "Fixing what did not work", final_verify: "Final verification", report: "Writing the report",
+  queued: "Waiting to start", prepare: "Preparing the workspace", lead: "The lead and its agents are at work",
+  verify: "The verify agent checks the result", report: "Writing the report",
 };
 
 export function phaseIndex(workflow: Pick<WorkflowSummary, "stage" | "status">): number {

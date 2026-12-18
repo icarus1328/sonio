@@ -32,11 +32,11 @@ class TrialStep(_Part):
 class TrialScenario(_Part):
     demand: str = Field(description="The demand that this tries out, quoted from the request")
     files: list[TrialFile] = Field(description="Input files that must exist before; often empty")
-    steps: list[TrialStep] = Field(min_length=1, max_length=8)
+    steps: list[TrialStep] = Field(min_length=1)
 
 
 class TrialPlan(_Part):
-    scenarios: list[TrialScenario] = Field(max_length=12)
+    scenarios: list[TrialScenario]
 
 
 class TrialJudgement(_Part):

@@ -17,7 +17,9 @@ function taskFacts(task: Task, all: Task[], critical: boolean): string {
     .join(", ");
 }
 
-function TaskRow({ task, workflow, critical }: { task: Task; workflow: WorkflowDetail; critical: boolean }) {
+interface RowProps { task: Task; workflow: WorkflowDetail; critical: boolean; onDone: () => void }
+
+function TaskRow({ task, workflow, critical, onDone }: RowProps) {
   const evidence = workflow.evidence.filter((e) => e.task_id === task.id).at(-1);
   return (
     <li>
@@ -33,10 +35,6 @@ function TaskRow({ task, workflow, critical }: { task: Task; workflow: WorkflowD
         </summary>
         <div className="stack body">
           <p className="prose">{task.description}</p>
-          <p className="small">
-            <span className="muted">Files: </span>
-            <code>{task.owned_paths.join(", ")}</code>
-          </p>
           {evidence ? (
             <div>
               <h3>Evidence</h3>
@@ -64,7 +62,7 @@ function TaskRow({ task, workflow, critical }: { task: Task; workflow: WorkflowD
 }
 
 function Requirements({ workflow }: { workflow: WorkflowDetail }) {
-  if (workflow.requirements.length === 0) return <Empty>The request has not been analysed yet.</Empty>;
+  if (workflow.requirements.length === 0) return <Empty>No acceptance criteria are recorded yet.</Empty>;
   return (
     <ul className="list">
       {workflow.requirements.map((r) =>
@@ -91,7 +89,7 @@ function Requirements({ workflow }: { workflow: WorkflowDetail }) {
   );
 }
 
-export function Plan({ workflow, decisions }: { workflow: WorkflowDetail; decisions: Decision[] }) {
+export function Plan({ workflow, decisions, onDone }: { workflow: WorkflowDetail; decisions: Decision[]; onDone: () => void }) {
   const critical = criticalPath(workflow.tasks);
   return (
     <div className="halves">
@@ -104,7 +102,7 @@ export function Plan({ workflow, decisions }: { workflow: WorkflowDetail; decisi
               <h3>{m.title}</h3>
               <ul className="list">
                 {tasks.map((t) => (
-                  <TaskRow key={t.id} task={t} workflow={workflow} critical={critical.has(t.id)} />
+                  <TaskRow key={t.id} task={t} workflow={workflow} critical={critical.has(t.id)} onDone={onDone} />
                 ))}
               </ul>
             </div>

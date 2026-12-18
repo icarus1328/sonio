@@ -148,6 +148,7 @@ class ExecutionBroker:
         self._turns: defaultdict[str, threading.Lock] = defaultdict(threading.Lock)
         self._sharing = threading.Lock()
         self._homes: dict[Path, Path] = {}  # working copy of an agent -> its project
+        self._opened: set[tuple[str, Path]] = set()  # who was let into the tools of which project
 
     @property
     def isolation_mode(self) -> str:
@@ -189,6 +190,28 @@ class ExecutionBroker:
         with self._sharing:  # two changes of the same permissions at once would undo each other
             for link in package_folders(workspace):
                 self._isolation.share(link.resolve(), _owner(workspace))
+
+    def _project_tools(self, workspace: Path, environment: dict[str, str]) -> None:
+        """Let the working copy of an agent use the tools that were downloaded for its project.
+
+        Each working copy has a sandbox of its own, so that agents do not build into the same folders. The tools are
+        set up once, in the sandbox of the project, and every agent of the project may use and extend them.
+        """
+        home = self._homes.get(workspace.resolve())
+        if home is None:
+            return
+        shared = self.sandbox(home)
+        tools = shared.home / "tools"
+        tools.mkdir(parents=True, exist_ok=True)
+        owner = _owner(workspace)
+        with self._sharing:
+            if (owner, tools) not in self._opened:
+                self._isolation.share(shared.home, owner)
+                self._isolation.open(tools, owner)
+                self._opened.add((owner, tools))
+        found = [p for p in shared.search_path() if p not in environment["PATH"].split(";")]
+        environment["PATH"] = ";".join([*found, environment["PATH"]])
+        environment["SONIO_TOOLS"] = str(tools)
 
     def _links(self, workspace: Path, place: RunFolder | Sandbox) -> dict[str, str]:
         """Where links to packages lead, and where they are. Read by node_paths.cjs."""
@@ -392,6 +415,8 @@ class ExecutionBroker:
                 place = self.copy(workspace, cancelled)
             try:
                 environment = self.shell_environment(place, sandbox, programs or {}, python_path)
+                if sandbox:
+                    self._project_tools(workspace, environment)
                 environment.update(self._links(workspace, place))
                 environment["PATH"] = self._isolation.search_path(environment["PATH"], _owner(workspace))
                 where = place.files / folder
@@ -611,6 +636,7 @@ class ExecutionBroker:
         else:
             sandbox = self.sandbox(workspace)
             env = self.shell_environment(copy, sandbox, {})
+            self._project_tools(workspace, env)
             program = Program(command_prompt(), SHELL_ARGS)
             line = f"{shown[0]} {subprocess.list2cmdline(args)}".strip()
             if is_java(workspace, line):

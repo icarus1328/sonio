@@ -113,7 +113,8 @@ class PythonToolchain:
         """Add packages to the generated pyproject.toml, so the project installs elsewhere too."""
         known = {normalise(p) for p in self.declared_packages(workspace)} | {"pytest"}
         new = [p for p in packages if normalise(p) not in known]
-        path = workspace / "pyproject.toml"
+        folder = workspace if self._is_package(workspace) else workspace / next(iter(self.parts(workspace)), "")
+        path = folder / "pyproject.toml"
         text = path.read_text("utf-8") if path.is_file() else ""
         if new and (match := _GENERATED_LIST.search(text)):
             listed = ", ".join([*([match[1]] if match[1] else []), *(f'"{p}"' for p in new)])
@@ -196,7 +197,15 @@ class PythonToolchain:
         return path.endswith(".py") and not path.endswith("__init__.py")
 
     def guide(self, workspace: Path, part: str) -> str:
-        return self.profile.guide[part].strip()
+        text = self.profile.guide[part].strip()
+        if folders := self.parts(workspace):
+            folder = folders[0]
+            text += (
+                f"\n- The Python code of this project is in {folder}/. A module path looks like "
+                f"{folder}/{self.profile.source_folder}store.py, and other modules import it without the folder name: "
+                f"`from {self.profile.source_folder.strip('/')}.store import Store`."
+            )
+        return text
 
     def syntax_problem(self, path: str, content: str) -> str | None:
         return python_syntax_problem(path, content)

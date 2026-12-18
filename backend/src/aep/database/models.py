@@ -16,6 +16,7 @@ from sqlalchemy import (
     UniqueConstraint,
     false,
     text,
+    true,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -91,6 +92,7 @@ class Workflow(_Id, Base):
     merged_commit: Mapped[str | None]
     error: Mapped[str | None]
     architecture: Mapped[dict[str, Any] | None]
+    pull_request: Mapped[str | None]  # its address on GitHub
     trial: Mapped[dict[str, Any] | None]  # how the finished program was tried out, see orchestration/trial.py
     started_at: Mapped[datetime | None]
     finished_at: Mapped[datetime | None]
@@ -105,6 +107,21 @@ class Workflow(_Id, Base):
             postgresql_where=text("status NOT IN ('COMPLETED', 'FAILED', 'CANCELLED')"),
         ),
     )
+
+
+class Stage(_Id, Base):
+    """One user story of an application that is built story by story, see orchestration/stages.py."""
+
+    __tablename__ = "stages"
+    project_id: Mapped[str] = _fk("projects.id")
+    number: Mapped[int]
+    title: Mapped[str]
+    description: Mapped[str]
+    request: Mapped[str]  # what its workflow is asked for
+    criteria: Mapped[list[Any]] = mapped_column(default=list)
+    notes: Mapped[list[Any]] = mapped_column(default=list)
+    document: Mapped[str]  # the whole requirement that it is a part of
+    workflow_id: Mapped[str | None]  # the latest piece of work that builds it
 
 
 class Requirement(_Id, Base):
@@ -169,6 +186,9 @@ class Task(_Id, Base):
     description: Mapped[str]
     role: Mapped[str]
     owned_paths: Mapped[list[Any]] = mapped_column(default=list)
+    # Who does it, as {"agent", "model_id"}. Several compete. Empty means whoever has the role.
+    crew: Mapped[list[Any]] = mapped_column(default=list, server_default=text("'[]'::jsonb"))
+    race: Mapped[list[Any] | None]  # how those who competed did, in the order of the crew
     state: Mapped[str] = mapped_column(default=TaskState.CREATED)
     attempts: Mapped[int] = mapped_column(default=0)
     last_error: Mapped[str | None]
@@ -224,6 +244,8 @@ class AgentDefinition(_Id, Base):
     tools: Mapped[list[Any]] = mapped_column(default=list)
     write_globs: Mapped[list[Any]] = mapped_column(default=list)
     active: Mapped[bool] = mapped_column(default=True)
+    base_role: Mapped[str | None]  # for agents that the developer made: the shipped role that they are copies of
+    extra: Mapped[str | None]  # and what they are told in addition
     __table_args__ = (UniqueConstraint("role", "version"),)
 
 
@@ -350,6 +372,32 @@ class Approval(_Id, Base):
     )
 
 
+class Instruction(_Id, Base):
+    """What the developer told the agents while they were working."""
+
+    __tablename__ = "instructions"
+    workflow_id: Mapped[str] = _fk("workflows.id")
+    task_id: Mapped[str | None] = _fk("tasks.id")  # None is for everybody
+    text: Mapped[str]
+    done: Mapped[bool | None]  # None until it is known
+    outcome: Mapped[str | None]
+
+
+class Lesson(_Id, Base):
+    """What went wrong in a project, and what helped. Never shown to agents of another project."""
+
+    __tablename__ = "lessons"
+    project_id: Mapped[str] = _fk("projects.id")
+    workflow_id: Mapped[str] = _fk("workflows.id")
+    task_id: Mapped[str | None] = _fk("tasks.id")
+    problem: Mapped[str]
+    cause: Mapped[str] = mapped_column(default="")
+    remedy: Mapped[str]
+    files: Mapped[list[Any]] = mapped_column(default=list)
+    solved: Mapped[bool | None]  # None until it is known
+    times: Mapped[int] = mapped_column(default=1)
+
+
 class Deliverable(_Id, Base):
     __tablename__ = "deliverables"
     workflow_id: Mapped[str] = _fk("workflows.id")
@@ -382,7 +430,7 @@ class ModelConfiguration(_Id, Base):
     supports_vision: Mapped[bool] = mapped_column(default=False, server_default=false())
     thinking_levels: Mapped[list[Any]] = mapped_column(default=list)
     # Whether agents on this model get the working methods in agents/skills.py.
-    use_skills: Mapped[bool] = mapped_column(default=False, server_default=false())
+    use_skills: Mapped[bool] = mapped_column(default=True, server_default=true())
     chat_template: Mapped[str | None]
     installed: Mapped[bool] = mapped_column(default=True)
     __table_args__ = (UniqueConstraint("provider", "model_ref"),)

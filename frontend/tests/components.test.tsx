@@ -9,12 +9,16 @@ import { GitHub } from "@/components/GitHub";
 import { RunProgram } from "@/components/RunProgram";
 import { NewWork } from "@/components/NewWork";
 import { TeamChoice } from "@/components/TeamChoice";
+import { OwnAgent } from "@/components/OwnAgent";
+import { PullRequest } from "@/components/PullRequest";
+import { Stages } from "@/components/Stages";
+import { Dialogue } from "@/components/workspace/Dialogue";
 import { splitDiff } from "@/components/workspace/Code";
 import { Timeline } from "@/components/workspace/Timeline";
 import { Agents } from "@/components/workspace/Execution";
 import { ApprovalCard, Criteria, Phases } from "@/components/workspace/Overview";
 import { criticalPath, duration, phaseIndex, tone, unwrap, words } from "@/lib/format";
-import type { RequirementMessage, Task, WorkflowDetail } from "@/lib/types";
+import type { AgentDefinition, RequirementMessage, Task, WorkflowDetail } from "@/lib/types";
 
 const push = vi.fn();
 let query = "";
@@ -29,7 +33,7 @@ beforeEach(() => {
 });
 
 const workflow = (over: Partial<WorkflowDetail>) =>
-  ({ status: "RUNNING", stage: "repair", criteria: [], ...over }) as WorkflowDetail;
+  ({ status: "RUNNING", stage: "lead", criteria: [], ...over }) as WorkflowDetail;
 
 test("a cloud provider is connected in a pop-up and its models are chosen there", async () => {
   let connected = false;
@@ -119,10 +123,10 @@ test("an unverified result never looks good", () => {
 });
 
 test("phases follow the recorded stage", () => {
-  expect(phaseIndex({ stage: "repair", status: "RUNNING" })).toBe(2);
+  expect(phaseIndex({ stage: "verify", status: "RUNNING" })).toBe(2);
   render(<Phases workflow={workflow({})} />);
   expect(screen.getByText("Build")).toHaveAttribute("aria-current", "step");
-  expect(screen.getByText("Repairing a failure")).toBeInTheDocument();
+  expect(screen.getByText("The lead and its agents are at work")).toBeInTheDocument();
 });
 
 test("critical path is the longest dependency chain", () => {
@@ -148,24 +152,21 @@ test("starting work creates the project, then the workflow", async () => {
   render(<NewWork />);
   await userEvent.type(screen.getByLabelText("Project name"), "Demo");
   await userEvent.type(screen.getByLabelText("What should be built?"), "Build a small calculator");
-  await userEvent.click(screen.getByLabelText("Ask me to approve the plan before coding"));
-  expect(screen.getByLabelText("At most")).toHaveValue("3"); // in parallel, unless the developer wants something else
-  await userEvent.selectOptions(screen.getByLabelText("At most"), "2");
+  expect(screen.getByLabelText("Agents at the same time")).toHaveValue("4"); // in parallel, unless the developer wants something else
+  await userEvent.selectOptions(screen.getByLabelText("Agents at the same time"), "2");
   await userEvent.click(screen.getByRole("button", { name: "Start work" }));
   await waitFor(() => expect(push).toHaveBeenCalledWith("/projects/p1"));
   expect(fetchMock.mock.calls.map((c) => `${c[1].method} ${new URL(c[0]).pathname}`)).toEqual([
     "POST /api/projects", "PATCH /api/projects/p1/settings", "POST /api/projects/p1/workflows",
   ]);
-  expect(JSON.parse(fetchMock.mock.calls[1]![1].body)).toEqual({ require_plan_approval: true, team: true, parallel: 2 });
+  expect(JSON.parse(fetchMock.mock.calls[1]![1].body)).toEqual({ parallel: 2 });
 });
 
-test("the agents can work one after another, or one alone", async () => {
+test("the developer chooses how many agents work at the same time", async () => {
   const onChange = vi.fn();
-  render(<TeamChoice value={{ team: true, parallel: 3 }} onChange={onChange} />);
-  await userEvent.selectOptions(screen.getByLabelText("How the agents work"), "Several, one after another");
-  expect(onChange).toHaveBeenLastCalledWith({ team: true, parallel: 1 });
-  await userEvent.selectOptions(screen.getByLabelText("How the agents work"), "One main engineer, more for large work");
-  expect(onChange).toHaveBeenLastCalledWith({ team: false, parallel: 1 });
+  render(<TeamChoice value={{ parallel: 3 }} onChange={onChange} />);
+  await userEvent.selectOptions(screen.getByLabelText("Agents at the same time"), "One at a time");
+  expect(onChange).toHaveBeenLastCalledWith({ parallel: 1 });
 });
 
 test("agents of one role that work at the same time get a lane each", () => {
@@ -464,4 +465,70 @@ test("approval sends the decision", async () => {
   await userEvent.click(screen.getByRole("button", { name: "Reject and cancel" }));
   await waitFor(() => expect(done).toHaveBeenCalled());
   expect(JSON.parse(fetchMock.mock.calls[0]![1].body)).toEqual({ approved: false });
+});
+
+const sent = (method: string) => {
+  const call = fetchMock.mock.calls.find(([, request]) => request?.method === method)!;
+  return [String(call[0]).replace(/^.*\/api/, ""), JSON.parse(call[1].body)];
+};
+const task = { id: "t1", number: 2, title: "Store", kind: "implementation", role: "backend_engineer", state: "PLANNED", crew: [], race: null } as unknown as Task;
+
+test("the developer tells one task something, and nothing once the work is over", async () => {
+  fetchMock.mockImplementation(async () => reply({}));
+  const said = { id: "i1", task_id: null, text: "Use short names", done: null, outcome: null };
+  const at = { id: "w1", stage: "implement", tasks: [task], instructions: [said] };
+  const { rerender } = render(<Dialogue workflow={workflow(at)} onDone={vi.fn()} />);
+  expect(screen.getByText("Passed on")).toBeVisible();
+  await userEvent.type(screen.getByPlaceholderText("Use SQLite instead."), "Use SQLite");
+  await userEvent.selectOptions(screen.getByLabelText("For"), "t1");
+  await userEvent.click(screen.getByRole("button", { name: "Send" }));
+  expect(sent("POST")).toEqual(["/workflows/w1/messages", { text: "Use SQLite", task_id: "t1" }]);
+  rerender(<Dialogue workflow={workflow({ ...at, status: "COMPLETED" })} onDone={vi.fn()} />);
+  expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+  expect(screen.getByText("Not confirmed")).toBeVisible();
+});
+
+test("an agent is copied with wishes of its own", async () => {
+  fetchMock.mockImplementation(async () => reply({}));
+  const agent = { role: "backend_engineer", title: "Leibniz (Backend Engineer)", base_role: null, extra: null, copyable: true };
+  render(<OwnAgent agent={agent as unknown as AgentDefinition} onDone={vi.fn()} />);
+  await userEvent.click(screen.getByRole("button", { name: /Make a copy/ }));
+  await userEvent.type(screen.getByLabelText(/^Name/), "Ada");
+  await userEvent.type(screen.getByLabelText(/only this agent/), "Keep it short");
+  await userEvent.click(screen.getByRole("button", { name: "Make the copy" }));
+  expect(sent("POST")).toEqual(["/agents", { base_role: "backend_engineer", name: "Ada", extra: "Keep it short" }]);
+});
+
+test("a pull request says what it publishes before it does", async () => {
+  const shown = { possible: true, repository: "alice/tool", base: "main", branch: "sonio/1", account: "alice", commits: 2, title: "Add search", body: "Text", url: null, reason: null };
+  fetchMock.mockImplementation(async () => reply(shown));
+  render(<PullRequest workflowId="w1" url={null} onDone={vi.fn()} />);
+  expect(fetchMock).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByRole("button", { name: "Open a pull request" }));
+  expect(await screen.findByText(/publishes 2 commits as the branch sonio\/1 in alice\/tool/)).toBeVisible();
+  expect(fetchMock.mock.calls.every(([, request]) => request.method === "GET")).toBe(true);
+  await userEvent.click(screen.getByRole("button", { name: "Publish the pull request" }));
+  expect(sent("POST")).toEqual(["/workflows/w1/pull-request", { title: "Add search", body: "Text" }]);
+});
+
+test("the stages of an application show where the build is, and it goes on after a stop", async () => {
+  fetchMock.mockImplementation(async () => reply({ workflow: null }));
+  const stage = (number: number, status: string | null, merged = false, verdict: string | null = null) =>
+    ({ number, title: `Story ${number}`, criteria: 4, workflow_id: status ? `w${number}` : null, status, verdict, merged });
+  const stages = [stage(1, "COMPLETED", true, "VERIFIED"), stage(2, "FAILED"), stage(3, null)];
+  const choose = vi.fn();
+  const { rerender } = render(<Stages projectId="p1" stages={stages} busy={false} current="w2" onChoose={choose} onDone={vi.fn()} />);
+  expect(screen.getByRole("heading", { name: "Stages: 1 of 3 built" })).toBeVisible();
+  expect(screen.getByText("Story 3").tagName).toBe("SPAN");
+  await userEvent.click(screen.getByRole("button", { name: "Story 1" }));
+  expect(choose).toHaveBeenCalledWith("w1");
+  await userEvent.click(screen.getByRole("button", { name: "Build stage 2 again" }));
+  const posted = fetchMock.mock.calls.find(([, request]) => request?.method === "POST")!;
+  expect(String(posted[0])).toMatch(/\/projects\/p1\/stages\/continue$/);
+  const waiting = [stages[0]!, stage(2, "COMPLETED", false, "NOT_VERIFIED"), stages[2]!];
+  rerender(<Stages projectId="p1" stages={waiting} busy={false} current="w2" onChoose={choose} onDone={vi.fn()} />);
+  expect(screen.getByText(/Stage 2 is finished but not merged/)).toBeVisible();
+  expect(screen.queryByRole("button", { name: /Build stage/ })).toBeNull();
+  rerender(<Stages projectId="p1" stages={[]} busy={false} current={null} onChoose={choose} onDone={vi.fn()} />);
+  expect(screen.queryByRole("heading")).toBeNull();
 });

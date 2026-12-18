@@ -2,13 +2,23 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, TypedDict
 
 from sqlalchemy import select
 
-from aep.agents.roles import MAIN_ENGINEER
 from aep.agents.runner import AgentRunner
-from aep.database.models import AcceptanceCriterion, Approval, Project, Requirement, Task, TestResult, TestRun, Workflow
+from aep.database.models import (
+    AcceptanceCriterion,
+    Approval,
+    Instruction,
+    Project,
+    Requirement,
+    Stage,
+    TestResult,
+    TestRun,
+    Workflow,
+)
 from aep.database.session import Database
 from aep.domain.errors import ApprovalRequired, ConflictError, NotFoundError
 from aep.execution.broker import ExecutionBroker
@@ -16,8 +26,9 @@ from aep.observability.events import EventLog
 from aep.orchestration.context import RunContext, languages_of, render_specification
 from aep.orchestration.tasks import TaskService
 from aep.orchestration.verification import Verifier
+from aep.project_management.live import LiveRuns
 from aep.project_management.projects import ProjectService
-from aep.testing.toolchains import Stack
+from aep.testing.toolchains import DATABASE, Stack
 
 
 class State(TypedDict, total=False):
@@ -43,12 +54,11 @@ class Services:
     agents: AgentRunner
     tasks: TaskService
     verifier: Verifier
-    simple_plan_modules: int
-    main_agent_modules: int
+    live: LiveRuns
+    logs_dir: Path
     max_repair_attempts: int
     agent_max_steps: int
     max_parallel_agents: int
-    ask_for_packages: bool
     cancelled_for: Callable[[str], Callable[[], bool]]
     may_continue: Callable[[str], None]  # raises if the developer paused or cancelled a workflow
 
@@ -63,11 +73,15 @@ class Services:
             workflow, project, self.projects.workspace(project), toolchain, self.cancelled_for(workflow.id)
         )
 
+    def stage(self, ctx: RunContext) -> Stage | None:
+        """The user story that this work builds, if the application is built story by story."""
+        with self.db.session() as s:
+            return s.scalar(select(Stage).where(Stage.workflow_id == ctx.workflow.id))
+
     def parallel(self, ctx: RunContext) -> int:
-        """How many agents work at the same time. Where agents set up the tools, they share one folder with them."""
-        if ctx.free:
-            return 1
-        return min(int(ctx.project.settings.get("parallel") or 1), self.max_parallel_agents)
+        """How many agents work at the same time."""
+        wished = int(ctx.project.settings.get("parallel") or self.max_parallel_agents)
+        return max(1, min(wished, self.max_parallel_agents))
 
     def requirements(self, ctx: RunContext) -> tuple[list[Requirement], list[AcceptanceCriterion]]:
         with self.db.session() as s:
@@ -78,13 +92,34 @@ class Services:
                 list(s.scalars(criteria.order_by(AcceptanceCriterion.number))),
             )
 
-    def specification(self, ctx: RunContext) -> str:
+    def specification(self, ctx: RunContext, task_id: str | None = None) -> str:
         """For prompts. The request itself comes first, so that nobody depends on how well it was summarised."""
-        return (
-            f'What the developer asked for:\n"""\n{ctx.workflow.request}\n"""\n\n'
-            "Requirements and acceptance criteria:\n"
-            f"{render_specification(*self.requirements(ctx))}{self.parts(ctx)}"
+        principles = str(ctx.project.settings.get("principles") or "").strip()
+        rules = (
+            f"Principles of this project, which come before everything else:\n{principles}\n\n" if principles else ""
         )
+        return (
+            f'{rules}What the developer asked for:\n"""\n{ctx.workflow.request}\n"""\n\n'
+            "Requirements and acceptance criteria:\n"
+            f"{render_specification(*self.requirements(ctx))}{self.parts(ctx)}{self.said(ctx, task_id)}"
+        )
+
+    def said(self, ctx: RunContext, task_id: str | None = None) -> str:
+        """What the developer told the agents since the work started."""
+        with self.db.session() as s:
+            mine = Instruction.task_id.is_(None) | (Instruction.task_id == task_id)
+            query = select(Instruction.text).where(Instruction.workflow_id == ctx.workflow.id, mine)
+            told = list(s.scalars(query.order_by(Instruction.created_at)))
+        if not told:
+            return ""
+        listed = "\n".join(f"- {t}" for t in told)
+        return f"\n\nThe developer said later, and this comes before everything above where they differ:\n{listed}"
+
+    def unsettled(self, workflow_id: str) -> list[Instruction]:
+        """What the developer said and nobody has looked after for certain."""
+        with self.db.session() as s:
+            query = select(Instruction).where(Instruction.workflow_id == workflow_id, Instruction.done.is_(None))
+            return list(s.scalars(query.order_by(Instruction.created_at)))
 
     @staticmethod
     def parts(ctx: RunContext) -> str:
@@ -96,6 +131,13 @@ class Services:
                 python = language.profile.engine == "python"
                 hint = " Inside it, modules are imported without the folder name." if python else ""
                 lines.append(f"- {part}/ is {language.profile.title}.{hint}")
+        if ctx.project.origin == "new" and ctx.toolchain.separate(ctx.workspace):
+            lines.append(
+                f"- {DATABASE}/ holds the tables as SQL. The server creates a new database from {DATABASE}/schema.sql."
+            )
+            lines.append(
+                "- The pages get and change all data through the routes of the server, at http://localhost:8000."
+            )
         if not lines and not others:
             return ""
         lines += [f"- {o}/ uses other languages. The commands in sonio.json build and test it." for o in others]
@@ -110,13 +152,10 @@ class Services:
             lines += [f"  {signature}" for signature in module["public_interface"]]
             if module.get("uses"):
                 lines.append(f"  imports {', '.join(module['uses'])}")
+        for title, key in (("Data model", "data_model"), ("Contracts between the parts", "contracts")):
+            if architecture.get(key):
+                lines.append(f"\n{title}:\n{architecture[key]}")
         return "\n".join(lines)
-
-    def engineer(self, ctx: RunContext) -> str:
-        """Who changes the code after the tasks are done: the main engineer, if one worked on it."""
-        with self.db.session() as s:
-            alone = select(Task.id).where(Task.workflow_id == ctx.workflow.id, Task.role == MAIN_ENGINEER).limit(1)
-            return MAIN_ENGINEER if s.scalar(alone) else "backend_engineer"
 
     def extra_package(self, ctx: RunContext, package: str) -> str | None:
         """Ask the developer for a package that an agent wants while it works. Returns why it is refused, if it is."""

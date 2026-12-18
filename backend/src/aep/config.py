@@ -49,12 +49,9 @@ class Settings(BaseSettings):
     model_keep_alive: str = "10m"
 
     max_active_workflows: int = Field(2, ge=1, le=16)
-    # A design with at most this many modules gets one task for each, without asking a model for a plan.
-    simple_plan_modules: int = Field(4, ge=0, le=14)
-    # Up to this size one main engineer writes, runs and fixes everything. Larger work is split among the team.
-    main_agent_modules: int = Field(8, ge=0, le=14)
-    max_repair_attempts: int = Field(4, ge=0, le=20)
-    agent_max_steps: int = Field(24, ge=2, le=200)
+    # How often the lead gets the work back after the verify agent did not confirm it.
+    max_repair_attempts: int = Field(4, ge=0)
+    agent_max_steps: int = Field(60, ge=2)
     auto_resume: bool = True
 
     command_timeout_s: float = 180
@@ -62,8 +59,6 @@ class Settings(BaseSettings):
     long_command_timeout_s: float = 900
     command_memory_mb: int = 4096
     install_timeout_s: float = 900
-    # Ask the developer before installing packages that are not in shared/approved-*-packages.txt.
-    ask_for_packages: bool = False
     command_max_processes: int = 64
     command_max_output_bytes: int = 2_000_000
     # Weaker isolation, only for computers on which Windows cannot make containers.

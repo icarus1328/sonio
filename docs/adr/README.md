@@ -1,6 +1,6 @@
 # Architecture decision records
 
-Status of every record below: **Accepted**, 2026-12-16, and 010 and 011 on 2026-12-17. Supersede a record by adding a new one; do not rewrite history.
+Status of every record below: **Accepted**, 2026-12-16, and 010 to 012 on 2026-12-17. Supersede a record by adding a new one; do not rewrite history.
 
 | # | Decision | Why it matters |
 |---|---|---|
@@ -15,3 +15,4 @@ Status of every record below: **Accepted**, 2026-12-16, and 010 and 011 on 2026-
 | [009](009-skills-chosen-by-code.md) | Code, not the model, chooses working methods | Superpowers without a person, shell or subagents |
 | [010](010-container-per-project.md) | A Windows container for each project | Code must not read the developer's files or sign-ins, or touch other projects |
 | [011](011-parallel-agents.md) | A Git worktree and a container for each parallel agent | Agents must not see or change each other's unfinished work |
+| [012](012-own-team-and-races.md) | The developer can choose the team, and agents can compete | Tests pick the best solution, not a model |

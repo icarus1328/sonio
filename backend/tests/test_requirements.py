@@ -166,7 +166,7 @@ def test_an_unreadable_attachment_is_reported_and_the_rest_still_works(client, c
     ("text", "files", "problem"),
     [
         ("  ", [], "Describe what you want"),
-        ("x" * 20_001, [], "too long"),
+        ("x" * 400_001, [], "too long"),
         ("ok", [("a.exe", b"MZ\x90")], "Only PDF"),
         ("ok", [("a.pdf", b"<html>")], "Only PDF"),
         ("ok", [("a.pdf", b"%PDF-" + b"0" * 2**20)], "larger than 1 MB"),
@@ -301,7 +301,7 @@ def test_commands_with_brackets_are_no_placeholders():
 
 
 def test_a_requirement_that_no_workflow_accepts_is_sent_back():
-    document = RequirementDocument.model_validate({**DOCUMENT, "overview": "x" * 20_000})
+    document = RequirementDocument.model_validate({**DOCUMENT, "overview": "x" * 400_000})
     with pytest.raises(ValueError, match="more concise"):
         document.check()
 

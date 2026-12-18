@@ -25,7 +25,10 @@ export interface Project {
   base_branch: string;
   toolchain: string | null;
   sources: { location: string; folder: string; branch: string; commit: string; languages?: string[]; python?: boolean }[];
-  settings: { require_plan_approval?: boolean; team?: boolean; parallel?: number };
+  settings: {
+    require_plan_approval?: boolean; team?: boolean; parallel?: number; race?: boolean;
+    models?: { escalate: boolean; start: string | null; cloud: string | null };
+  };
   created_at: string;
   latest_workflow?: WorkflowSummary | null;
 }
@@ -37,8 +40,13 @@ export interface Decision {
   id: string; number: number; title: string; context: string; decision: string;
   alternatives: string[]; consequences: string; status: string;
 }
+export interface BuildStage {
+  number: number; title: string; criteria: number; workflow_id: string | null;
+  status: string | null; verdict: string | null; merged: boolean;
+}
 export interface ProjectDetail extends Project {
   workspace: string;
+  stages: BuildStage[];
   workflows: WorkflowSummary[];
   decisions: Decision[];
 }
@@ -49,10 +57,20 @@ export interface Criterion {
 export interface Task {
   id: string; milestone_id: string | null; number: number; kind: string; title: string; description: string;
   role: string; owned_paths: string[]; state: string; attempts: number; last_error: string | null;
-  evidence_id: string | null; depends_on: string[];
+  evidence_id: string | null; depends_on: string[]; crew: CrewMember[];
+  race: { name: string; passed: number; total: number; result: string | null; won?: boolean }[] | null;
+}
+export interface CrewMember { agent: string; model_id: string | null }
+export interface Instruction { id: string; task_id: string | null; text: string; done: boolean | null; outcome: string | null }
+export interface Lesson {
+  id: string; problem: string; cause: string; remedy: string; files: string[]; solved: boolean; times: number; created_at: string;
+}
+export interface PullRequestPreview {
+  possible: boolean; reason: string | null; url: string | null; repository?: string; base?: string; branch?: string;
+  account?: string | null; commits?: number; title?: string; body?: string;
 }
 export interface AgentRun {
-  id: string; role: string; purpose: string; status: string; model_ref: string | null; skills: string[]; summary: string | null;
+  id: string; role: string; title?: string | null; purpose: string; status: string; model_ref: string | null; skills: string[]; summary: string | null;
   error: string | null; inference_calls: number; prompt_tokens: number; completion_tokens: number;
   inference_ms: number; created_at: string; finished_at: string | null;
 }
@@ -77,8 +95,12 @@ export interface TestRun {
 }
 export interface WorkflowDetail extends WorkflowSummary {
   architecture: { overview: string; modules: { path: string; purpose: string; public_interface: string[] }[] } | null;
+  pull_request: string | null;
+  picture: boolean; // whether there is one of the pages
+  instructions: Instruction[];
+  toolchain: string | null;
   trial: {
-    program: string; error: string | null;
+    kind?: string; program: string; error: string | null;
     scenarios: { demand: string; status: string; protocol: string | null; reason: string | null }[];
   } | null;
   requirements: Requirement[];
@@ -160,5 +182,6 @@ export interface RequirementMessage {
 }
 export interface AgentDefinition {
   id: string; role: string; version: number; title: string; description: string; instructions: string;
+  base_role: string | null; extra: string | null; copyable: boolean;
   tools: string[]; write_globs: string[]; guides: { activity: string; skill: string; text: string }[];
 }

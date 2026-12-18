@@ -43,6 +43,28 @@ def test_languages_of_existing_code_are_found(tmp_path):
     assert Stack("python+javascript").main(["web/a.js", "web/b.js", "api/app.py"]).profile.name == "javascript"
 
 
+def test_an_application_gets_folders_for_its_server_its_pages_and_its_tables(tmp_path):
+    new, old = tmp_path / "new", tmp_path / "old"
+    new.mkdir()
+    write(old, {"pyproject.toml": "", "package.json": "{}"})  # a project that began with everything at the top
+    stack = Stack("python+javascript")
+    assert stack.separate(new) == {"python": "backend", "javascript": "frontend"}
+    assert stack.separate(old) == Stack("python").separate(new) == Stack("javascript").separate(new) == {}
+    write(tmp_path / "other", {"api/app.py": "", "web/package.json": "{}"})
+    assert stack.separate(tmp_path / "other") == {}
+    stack.scaffold(new, "Wells")
+    stack.scaffold(new, "Wells")  # a later piece of work in the same project changes nothing
+    assert (new / "backend" / "pyproject.toml").is_file() and (new / "frontend" / "package.json").is_file()
+    assert not (new / "pyproject.toml").exists() and not (new / "package.json").exists()
+    assert detect_stack(new).name == "python+javascript" and stack.separate(new)
+    assert TOOLCHAINS["python"].parts(new) == ["backend"] and JS.parts(new) == ["frontend"]
+    assert stack.import_paths(new) == ["backend"]
+    assert "backend/app/store.py" in stack.guide(new, "design") and "frontend/index.html" in stack.guide(new, "design")
+    TOOLCHAINS["python"].declare(new, ["fastapi"])
+    assert 'dependencies = ["fastapi"]' in (new / "backend" / "pyproject.toml").read_text("utf-8")
+    assert JS.unit_test(new, "frontend/src/wells.js", "1") == "frontend/tests/unit/1_wells.test.js"
+
+
 GOOD = 'import { add } from "../src/calc.js";\n'
 
 

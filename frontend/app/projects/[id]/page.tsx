@@ -9,9 +9,12 @@ import { TeamChoice } from "@/components/TeamChoice";
 import { Timeline } from "@/components/workspace/Timeline";
 import { Changes, Files } from "@/components/workspace/Code";
 import { Agents, Execution } from "@/components/workspace/Execution";
+import { Stages } from "@/components/Stages";
 import { ApprovalCard, Overview, Phases } from "@/components/workspace/Overview";
+import { Dialogue } from "@/components/workspace/Dialogue";
 import { Plan } from "@/components/workspace/Plan";
-import { api } from "@/lib/api";
+import { PullRequest } from "@/components/PullRequest";
+import { API, api } from "@/lib/api";
 import { day, elapsed, words } from "@/lib/format";
 import { useAction, useApi, useEvents, useNow } from "@/lib/hooks";
 import type { ProjectDetail, WorkflowDetail } from "@/lib/types";
@@ -19,7 +22,9 @@ import type { ProjectDetail, WorkflowDetail } from "@/lib/types";
 const TABS = ["Overview", "Plan", "Agents", "Execution", "Changes", "Files"] as const;
 const ACTIVE = ["QUEUED", "RUNNING", "PAUSED", "AWAITING_APPROVAL", "INTERRUPTED"];
 
-function Controls({ workflow, baseBranch, onDone }: { workflow: WorkflowDetail; baseBranch: string; onDone: () => void }) {
+interface ControlsProps { workflow: WorkflowDetail; baseBranch: string; fromGitHub: boolean; onDone: () => void }
+
+function Controls({ workflow, baseBranch, fromGitHub, onDone }: ControlsProps) {
   const { busy, error, run } = useAction(onDone);
   const act = (action: string) => void run(() => api(`/workflows/${workflow.id}/${action}`, "POST"));
   const { status } = workflow;
@@ -59,6 +64,12 @@ function Controls({ workflow, baseBranch, onDone }: { workflow: WorkflowDetail; 
           Merge into {baseBranch}
         </button>
       )}
+      {workflow.deliverable && (
+        <a className="button" href={`${API}/workflows/${workflow.id}/proof`} target="_blank" rel="noreferrer">
+          Proof report
+        </a>
+      )}
+      {status === "COMPLETED" && fromGitHub && <PullRequest workflowId={workflow.id} url={workflow.pull_request} onDone={onDone} />}
       {workflow.merged_commit && <span className="muted small">Merged into {baseBranch}</span>}
       <ErrorNote>{error}</ErrorNote>
     </div>
@@ -158,7 +169,7 @@ export default function Workspace() {
               <Status value={w.status === "COMPLETED" && w.verdict ? w.verdict : w.status} />
               <span className="muted small num">{elapsed(w, now)}</span>
               {!busy && <RunProgram projectId={id} projectName={p.name} />}
-              <Controls workflow={w} baseBranch={p.base_branch} onDone={reload} />
+              <Controls workflow={w} baseBranch={p.base_branch} fromGitHub={p.sources.some((s) => s.location.startsWith("https://github.com/"))} onDone={reload} />
             </div>
           )}
         </div>
@@ -174,6 +185,7 @@ export default function Workspace() {
         )}
       </header>
       <ErrorNote>{project.error ?? loaded.error}</ErrorNote>
+      <Stages projectId={id} stages={p.stages ?? []} busy={busy} current={workflowId} onChoose={setChosen} onDone={reload} />
       {w && w.status === "RUNNING" && (
         <div className="running">
           <Core active />
@@ -186,6 +198,7 @@ export default function Workspace() {
       {w?.approvals
         .filter((a) => a.status === "pending")
         .map((a) => <ApprovalCard key={a.id} approval={a} onDone={reload} />)}
+      {w && <Dialogue key={w.id} workflow={w} onDone={reload} />}
       {!workflowId && <Empty>No work has been started in this project.</Empty>}
       {!busy && <NextRequest project={p} onDone={reload} />}
       {w && (
@@ -201,7 +214,7 @@ export default function Workspace() {
             {tab === "Overview" && (
               <Overview workflow={w} events={events.filter((e) => e.workflow_id === w.id)} connected={connected} />
             )}
-            {tab === "Plan" && <Plan workflow={w} decisions={p.decisions} />}
+            {tab === "Plan" && <Plan workflow={w} decisions={p.decisions} onDone={reload} />}
             {tab === "Agents" && <Agents workflow={w} />}
             {tab === "Execution" && <Execution workflow={w} />}
             {tab === "Changes" && <Changes workflow={w} version={version} />}

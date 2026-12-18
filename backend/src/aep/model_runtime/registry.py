@@ -4,7 +4,7 @@ from typing import Any
 
 from sqlalchemy import func, select
 
-from aep.database.models import ModelConfiguration, ModelEvaluation, RoleModel
+from aep.database.models import AgentDefinition, ModelConfiguration, ModelEvaluation, RoleModel
 from aep.database.session import Database
 from aep.domain.errors import ConflictError, InvalidInputError, NotFoundError, ProviderError
 from aep.model_runtime.cloud import PRESETS
@@ -189,7 +189,10 @@ class ModelRegistry:
 
     def for_role(self, role: str) -> ModelConfiguration:
         with self._db.session() as s:
-            assigned = s.get(RoleModel, role) or s.get(RoleModel, DEFAULT_ROLE)
+            own = select(AgentDefinition.base_role).where(AgentDefinition.role == role, AgentDefinition.active)
+            base = s.scalar(own)  # a copy uses the model of its original, unless it has its own
+            chosen = s.get(RoleModel, role) or (s.get(RoleModel, base) if base else None)
+            assigned = chosen or s.get(RoleModel, DEFAULT_ROLE)
             row = s.get(ModelConfiguration, assigned.model_id) if assigned else None
         if row is None:
             raise ConflictError("No model is selected. Install one with tool support, then refresh the model list.")
@@ -215,6 +218,27 @@ class ModelRegistry:
             if m.installed and m.supports_vision and fit.placement in ranks
         ]
         return min(seeing, key=lambda x: x[:4])[-1] if seeing else None
+
+    def stronger(self, first: ModelConfiguration) -> list[ModelConfiguration]:
+        """Local models to go on with when this one fails: larger ones that run here, the smallest first."""
+        if first.provider in self.cloud:
+            return []
+        with self._db.session() as s:
+            done = select(ModelEvaluation).where(ModelEvaluation.status == "COMPLETED")
+            scores = {e.model_id: e.score or 0 for e in s.scalars(done.order_by(ModelEvaluation.created_at))}
+        least = scores.get(first.id, 0)
+        found: dict[int, ModelConfiguration] = {}
+        for model, fit in self.with_fit():
+            size = model.weights_bytes or 0
+            usable = model.installed and model.supports_tools and model.provider not in PRESETS
+            if not usable or model.provider in self.cloud or fit.placement == "too_large":
+                continue
+            if size <= (first.weights_bytes or 0) or scores.get(model.id, least) < least:
+                continue
+            # Derived copies of a model share its size; the shortest name is the original.
+            if size not in found or len(model.model_ref) < len(found[size].model_ref):
+                found[size] = model
+        return [found[size] for size in sorted(found)]
 
     def assign(self, role: str, model_id: str | None) -> None:
         with self._db.session() as s:

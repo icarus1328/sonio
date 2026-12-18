@@ -14,7 +14,6 @@ type Source = { location: string; folder: string };
 const EMPTY: Source = { location: "", folder: "" };
 const MAX_SOURCES = 8;
 const EXAMPLES = ["backend", "frontend", "database"];
-const LANGUAGES = { "": "Decide from the request", python: "Python", javascript: "JavaScript", typescript: "TypeScript", any: "Another language, as the request says" };
 
 /** One project can consist of several repositories. Each one becomes a folder of the project. */
 function Repositories({ sources, onChange }: { sources: Source[]; onChange: (sources: Source[]) => void }) {
@@ -94,9 +93,8 @@ export function NewWork() {
   const [name, setName] = useState("");
   const [request, setRequest] = useState("");
   const [sources, setSources] = useState<Source[]>([EMPTY]);
-  const [approve, setApprove] = useState(false);
   const [team, setTeam] = useState(PARALLEL);
-  const [language, setLanguage] = useState<keyof typeof LANGUAGES>("");
+  const [principles, setPrinciples] = useState("");
 
   // A requirement from the generator fills the form. Starting stays the developer's decision.
   const requirement = useSearchParams().get("requirement");
@@ -126,10 +124,9 @@ export function NewWork() {
         objective: request,
         // With a single repository its content is the project itself, so there is no folder to name.
         sources: origin === "imported" ? sources.map((s) => ({ ...s, folder: sources.length > 1 ? s.folder : "" })) : [],
-        language: (origin === "new" && language) || null,
       });
       try {
-        await api(`/projects/${project.id}/settings`, "PATCH", { require_plan_approval: approve, ...team });
+        await api(`/projects/${project.id}/settings`, "PATCH", { ...team, ...(principles.trim() ? { principles: principles.trim() } : {}) });
         await api(`/projects/${project.id}/workflows`, "POST", { request });
       } finally {
         router.push(`/projects/${project.id}`); // the project exists even if the work could not start
@@ -171,20 +168,16 @@ export function NewWork() {
           placeholder="Describe the behaviour you need, including what should happen when things go wrong."
         />
       </label>
-      {origin === "new" && (
+      <details>
+        <summary>Principles of this project</summary>
         <label className="field">
-          <span>Language</span>
-          <select value={language} onChange={(e) => setLanguage(e.target.value as keyof typeof LANGUAGES)}>
-            {Object.entries(LANGUAGES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-          </select>
+          <span>Rules that every agent follows, before everything else. Leave empty if you have none.</span>
+          <textarea value={principles} onChange={(e) => setPrinciples(e.target.value)} placeholder="For example: use PostgreSQL. Every screen works with the keyboard. No feature without a test." />
         </label>
-      )}
+      </details>
       <TeamChoice value={team} onChange={setTeam} />
       <div className="row spread">
-        <label className="row small">
-          <input type="checkbox" checked={approve} onChange={(e) => setApprove(e.target.checked)} />
-          Ask me to approve the plan before coding
-        </label>
+        <span />
         <button className="button primary" disabled={busy}>
           {!busy ? "Start work" : origin === "imported" ? "Copying the code" : "Starting"}
         </button>

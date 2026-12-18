@@ -445,6 +445,13 @@ class NodeToolchain:
     def guide(self, workspace: Path, part: str) -> str:
         text = self.profile.guide[part].strip()
         packages = _packages(workspace)
+        if packages and "" not in packages:
+            folder = packages[0]
+            text += (
+                f"\n- The {self.profile.title} of this project is in {folder}/, with its own package.json. Its files "
+                f"are {folder}/index.html and those in {folder}/{self.profile.source_folder}, for example "
+                f"{folder}/{self.profile.source_folder}api.js. Its tests are in {folder}/tests/."
+            )
         if part == "design" or not packages:
             return text
         runners = {self._runner(workspace / p) for p in packages}

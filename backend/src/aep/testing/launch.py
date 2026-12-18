@@ -4,7 +4,7 @@ import ast
 import re
 import sys
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from aep.execution.policy import Program
@@ -15,7 +15,6 @@ from aep.testing.programs import has_guard, module_of
 from aep.testing.toolchains import Stack
 
 _PYTHON_APP = re.compile(r"^(\w+)\s*(?::[^=\n]+)?=\s*(?:\w+\.)?(FastAPI|Starlette|Flask)\(", re.M)
-_PYTHON_FACTORY = re.compile(r"^def (create_app|make_app)\((?:[^)]*=[^)]*)?\)", re.M)  # can be called without arguments
 _PORT = re.compile(
     r"""process\.env\.PORT\s*(?:\|\||\?\?)\s*["']?(\d{4,5})"""
     r"""|(?:environ\.get|getenv)\(\s*["']PORT["']\s*,\s*["']?(\d{4,5})"""
@@ -57,6 +56,10 @@ def find_launches(stack: Stack, workspace: Path, files: list[str]) -> list[Launc
             found += _python(workspace, mine, language.programs(workspace, mine), language.import_paths(workspace))
     if not any(x.web for x in found) and not isinstance(manifest, Manifest):
         found += _pages(files)
+    else:  # the pages of an application are a part of their own, and are shown beside its server
+        parts = {p for t in stack.languages if isinstance(t, NodeToolchain) for p in t.parts(workspace)}
+        served = {x.part for x in found if x.web}
+        found += [replace(p, part=p.folder) for p in _pages(files) if p.folder in parts - served]
     unique = {x.title: x for x in reversed(found)}  # the first of each title wins
     return sorted(reversed(unique.values()), key=lambda x: not x.web)
 
@@ -87,7 +90,7 @@ def _python(workspace: Path, files: list[str], commands: Mapping[str, str], path
         text = (workspace / file).read_text("utf-8", errors="replace")
         prefix = next((p for p in sorted(paths, key=len, reverse=True) if file.startswith(f"{p}/")), "")
         module = module_of(file.removeprefix(f"{prefix}/"))
-        app, factory = _PYTHON_APP.search(text), _PYTHON_FACTORY.search(text)
+        app, factory = _PYTHON_APP.search(text), _factory(text)
         if (app and app[2] == "Flask") or (factory and not app and "Flask(" in text):
             serve = ["python", "-m", "flask", "--app", module, "run", *_LOCAL]
             found.append(Launch(file, [serve], web=True, part="python", port=_port(text, 5000)))
@@ -95,7 +98,7 @@ def _python(workspace: Path, files: list[str], commands: Mapping[str, str], path
             serve = ["python", "-m", "uvicorn", f"{module}:{app[1]}", *_LOCAL]
             found.append(Launch(file, [serve], web=True, part="python", port=_port(text, 8000)))
         elif factory and re.search(r"(?:FastAPI|Starlette)\(", text):
-            serve = ["python", "-m", "uvicorn", "--factory", f"{module}:{factory[1]}", *_LOCAL]
+            serve = ["python", "-m", "uvicorn", "--factory", f"{module}:{factory}", *_LOCAL]
             found.append(Launch(file, [serve], web=True, part="python", port=_port(text, 8000)))
     served = {x.title for x in found}
     found += [Launch(file, [command.split()]) for command, file in commands.items() if file not in served]
@@ -106,6 +109,23 @@ def _python(workspace: Path, files: list[str], commands: Mapping[str, str], path
         names = ("main.py", "app.py", "game.py", "run.py")
         found += [Launch(f, [["python", f]]) for f in files if f.rsplit("/", 1)[-1] in names]
     return found
+
+
+def _factory(text: str) -> str | None:
+    """The function of a module that creates its web application, if it can be called without arguments."""
+    if "create_app" not in text and "make_app" not in text:
+        return None
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return None
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name in ("create_app", "make_app"):
+            arguments = node.args
+            required = len(arguments.posonlyargs) + len(arguments.args) - len(arguments.defaults)
+            if not required and all(d is not None for d in arguments.kw_defaults):
+                return node.name
+    return None
 
 
 def _is_guarded(file: Path) -> bool:

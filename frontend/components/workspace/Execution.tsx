@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { agentName } from "@/lib/agents";
+import { runName } from "@/lib/agents";
 import { clock, duration, purpose, words } from "@/lib/format";
 import { useApi } from "@/lib/hooks";
 import type { AgentRun, Command, WorkflowDetail } from "@/lib/types";
@@ -49,7 +49,7 @@ function RunRow({ run }: { run: AgentRun }) {
         <summary>
           <span className="head">
             <span>
-              <strong>{agentName(run.role)}</strong> <span className="muted">{run.purpose}</span>
+              <strong>{runName(run)}</strong> <span className="muted">{run.purpose}</span>
             </span>
             <Status value={run.status} />
           </span>

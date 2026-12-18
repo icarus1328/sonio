@@ -23,6 +23,8 @@ TOOLCHAINS: dict[str, Toolchain] = {
     "javascript": NodeToolchain("javascript"),
     "any": AnyToolchain(),  # last, because it takes what no other language wants
 }
+SEPARATE = {"python": "backend", "node": "frontend"}  # by engine
+DATABASE = "database"  # the tables of such an application, as SQL
 _IGNORED = ".venv/\n.aep/\n__pycache__/\n*.pyc\n.pytest_cache/\nnode_modules/\ndist/\n.vite/\n.env\n*.db\n"
 # Names that are no ordinary words. Any other language is recognised by asking a model.
 _OTHERS = re.compile(
@@ -79,12 +81,30 @@ class Stack:
         """Files that the platform itself keeps up to date."""
         return {f for t in self.languages for f in t.profile.managed}
 
+    def separate(self, workspace: Path) -> dict[str, str]:
+        """The folder of each language in an application with a server and pages, and nothing for other projects.
+
+        Such an application has backend/, frontend/ and database/. A project that has its files at the top keeps them
+        there.
+        """
+        engines = [t.profile.engine for t in self.languages]
+        at_top = any((workspace / f).is_file() for f in ("pyproject.toml", "requirements.txt", "package.json"))
+        if sorted(engines) != ["node", "python"] or at_top:
+            return {}
+        folders = {t.profile.name: SEPARATE[t.profile.engine] for t in self.languages}
+        there = all((workspace / f).is_dir() for f in folders.values())
+        empty = not any(f.is_dir() and not f.name.startswith(".") for f in workspace.iterdir())
+        return folders if there or empty else {}  # a project with other folders keeps those
+
     def scaffold(self, workspace: Path, title: str) -> None:
         for path, content in ((".gitignore", _IGNORED), ("README.md", f"# {title}\n")):
             if not (workspace / path).exists():
                 (workspace / path).write_text(content, "utf-8", newline="\n")
+        folders = self.separate(workspace)
         for language in self.languages:
-            language.scaffold(workspace, title)
+            folder = workspace / folders.get(language.profile.name, "")
+            folder.mkdir(exist_ok=True)
+            language.scaffold(folder, title)
 
     # Packages
 

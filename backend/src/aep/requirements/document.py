@@ -10,7 +10,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, create_model
 
 MAX_QUESTIONS = 3
-MAX_LENGTH = 20_000  # what a workflow accepts
+MAX_LENGTH = 400_000  # what a workflow accepts
 # Only the exact ones of the template: a person may want a command such as `todo [action]`.
 _PLACEHOLDER = (
     r"NEEDS CLARIFICATION|\[(?:specific capability|initial state|expected outcome|boundary condition|FEATURE NAME)\b"
@@ -31,7 +31,7 @@ class Story(_Part):
     title: str = Field(min_length=3, max_length=120)
     priority: Literal["P1", "P2", "P3"] = Field(description="P1 is the most important")
     journey: str = Field(min_length=10, description="This user journey in plain language")
-    scenarios: list[Scenario] = Field(min_length=1, max_length=6)
+    scenarios: list[Scenario] = Field(min_length=1)
 
 
 class Entity(_Part):
@@ -45,7 +45,7 @@ class Question(_Part):
     assumed: str = Field(min_length=2, description="What is assumed until it is answered, as a full sentence")
 
 
-_MAX_GOALS = 8
+_MAX_GOALS = 40
 
 
 class Goals(_Part):
@@ -66,11 +66,11 @@ class RequirementDocument(_Part):
     title: str = Field(min_length=3, max_length=80, description="Short name of the product or feature")
     overview: str = Field(min_length=20, description="What is wanted, for whom, why, and the expected end result")
     stories: list[Story] = Field(min_length=1, max_length=_MAX_GOALS)
-    edge_cases: list[str] = Field(max_length=10, description="Boundary and error situations, each with what happens")
-    requirements: list[str] = Field(min_length=1, max_length=20, description='Testable, each starting "System MUST"')
-    entities: list[Entity] = Field(max_length=8, description="Only if data is involved")
-    success: list[str] = Field(min_length=1, max_length=6, description="Measurable outcomes")
-    assumptions: list[str] = Field(max_length=10)
+    edge_cases: list[str] = Field(description="Boundary and error situations, each with what happens")
+    requirements: list[str] = Field(min_length=1, description='Testable, each starting "System MUST"')
+    entities: list[Entity] = Field(description="Only if data is involved")
+    success: list[str] = Field(min_length=1, description="Measurable outcomes")
+    assumptions: list[str]
     questions: list[Question] = Field(description=f"At most {MAX_QUESTIONS}; often empty")
 
     def check(self) -> None:

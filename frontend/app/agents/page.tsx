@@ -1,5 +1,6 @@
 "use client";
 
+import { OwnAgent } from "@/components/OwnAgent";
 import { ErrorNote } from "@/components/ui";
 import { api } from "@/lib/api";
 import { unwrap, words } from "@/lib/format";
@@ -16,7 +17,7 @@ export default function AgentsPage() {
     <div className="stack wide">
       <div className="stack">
         <h1>Taskforce</h1>
-        <p className="muted prose">The agents that build your software. Each role has its own instructions, tools and write permissions. Only one uses the model at a time by default.</p>
+        <p className="muted prose">The agents that build your software. Each role has its own instructions, tools and write permissions. Copy those that write code or tests to get more of them, each with wishes of its own, and give them tasks in the Plan tab of a project.</p>
       </div>
       <ErrorNote>{agents.error ?? error}</ErrorNote>
       <ul className="list">
@@ -26,6 +27,8 @@ export default function AgentsPage() {
               <div>
                 <h2>{a.title}</h2>
                 <p className="muted">{a.description}</p>
+                {a.extra && <p className="prose small">{a.extra}</p>}
+                {(a.copyable || a.base_role) && <OwnAgent agent={a} onDone={agents.reload} />}
               </div>
               <label className="row small">
                 <span className="muted">Model</span>

@@ -1,7 +1,7 @@
 name = "any"
 title = "Any language"
 engine = "any"
-description = "whatever language and tools the request asks for, or that fit it best. An agent sets them up"
+description = "whatever languages, frameworks, database and tools the request asks for, or that fit it best. The agents choose them and set them up"
 keywords = []
 suggests = []
 extensions = []
@@ -39,7 +39,14 @@ tests = """
 - A test has to fail if the program is wrong. Never print the name of a test without testing.
 """
 design = """
-Choose the language that the request names. If it names none, take the one that fits best. Say in the overview which
-language, build tool and test tool the project uses. Name files as is usual for that language, and do not list files that
-its tools generate.
+Every technology is your choice: the languages, the frameworks, the database, the build and test tools, and the folders.
+Take what the request names. Where it names none, take what fits the product best and what a team would choose for it
+today, not what is smallest. Say in the overview what you chose for each of these and why in a few words. Name files as
+is usual for these technologies, and do not list files that their tools generate.
+An application that people use through screens has a user interface, a server and stored data. Give each a folder of its
+own, such as frontend/, backend/ and database/, and list in the overview every route between user interface and server
+with its method, path, what is sent and what comes back, because the engineers of both sides work at the same time.
+Everything is built and tested on this computer, in a place of its own. A database server or another service that the
+application needs is installed and started there by the setup engineer, and the commands in sonio.json start it before
+the tests and the program. If that is not possible for a technology, choose one for which it is.
 """

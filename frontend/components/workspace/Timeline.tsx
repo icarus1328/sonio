@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { agentName } from "@/lib/agents";
+import { runName } from "@/lib/agents";
 import { clock, duration, tone, words } from "@/lib/format";
 import { useNow } from "@/lib/hooks";
 import type { AgentRun, WorkflowDetail } from "@/lib/types";
@@ -54,8 +54,9 @@ export function Timeline({ workflow }: { workflow: WorkflowDetail }) {
   return (
     <div className="timeline">
       <div className="lanes" role="group" aria-label="Timeline of the agents" onMouseLeave={() => setPointed(null)}>
-        {lanes.map(({ role, number, runs: mine }) => {
-          const name = number > 1 ? `${agentName(role)} ${number}` : agentName(role);
+        {lanes.map(({ number, runs: mine }) => {
+          const known = runName(mine[0]!);
+          const name = number > 1 ? `${known} ${number}` : known;
           const total = mine.reduce((sum, r) => sum + to(r) - from(r), 0);
           return (
             <div key={name} style={{ display: "contents" }}>
@@ -72,7 +73,7 @@ export function Timeline({ workflow }: { workflow: WorkflowDetail }) {
                     data-state={r.status === "RUNNING" ? "now" : r.status === "FINISHED" ? "done" : "other"}
                     data-tone={tone(r.status)}
                     style={{ left: at(worked(from(r))), width: `${(100 * (to(r) - from(r))) / length}%` }}
-                    aria-label={`${agentName(r.role)}: ${r.purpose}, ${words(r.status)}, ${took(r)}`}
+                    aria-label={`${runName(r)}: ${r.purpose}, ${words(r.status)}, ${took(r)}`}
                     onMouseEnter={() => setPointed(r)}
                     onFocus={() => setPointed(r)}
                     onClick={() => setPointed(r)}
@@ -95,7 +96,7 @@ export function Timeline({ workflow }: { workflow: WorkflowDetail }) {
       </div>
       <p className="muted small num">
         {shown
-          ? `${agentName(shown.role)}: ${shown.purpose}. ${words(shown.status)}, ${took(shown)}, started ${clock(shown.created_at)}.`
+          ? `${runName(shown)}: ${shown.purpose}. ${words(shown.status)}, ${took(shown)}, started ${clock(shown.created_at)}.`
           : `${runs.length} ${runs.length === 1 ? "run" : "runs"}${most > 1 ? `, up to ${most} at the same time` : ""}. Point at one to see what it was.${
               pauses.length ? ` Pauses are not drawn: ${duration(pauses.reduce((sum, p) => sum + p.length, 0))}, at the dashed ${pauses.length === 1 ? "line" : "lines"}.` : ""
             }`}

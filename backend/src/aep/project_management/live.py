@@ -127,6 +127,17 @@ class _Session:
             self._turn, self._sandbox_ready = None, False
 
 
+@dataclass
+class Served:
+    """Servers of a project that run while an agent looks at their pages."""
+
+    addresses: list[str]
+    runs: dict[str, _Run]
+
+    def output(self) -> str:
+        return "\n".join(f"{title}:\n{run.screen.text.strip()}" for title, run in self.runs.items())
+
+
 class LiveRuns:
     def __init__(self, db: Database, broker: ExecutionBroker, projects: ProjectService) -> None:
         self._db = db
@@ -154,6 +165,7 @@ class LiveRuns:
         if launch is None:
             raise InvalidInputError("This program does not exist any more. Open the window again.")
         args = _split(arguments)
+        stack = Stack(str(self._projects.get(project_id).toolchain))
         with self._db.session() as s:
             active = select(Workflow.id).where(Workflow.project_id == project_id, Workflow.status.in_(ACTIVE_WORKFLOW))
             if s.scalar(active.limit(1)):
@@ -173,14 +185,56 @@ class LiveRuns:
             if launch.lines and len(self.together(launches)) > 1:
                 run.port = None  # they know each other by the ports that their agent gave them
             run.thread = threading.Thread(
-                target=self._run, args=(project_id, session, run, launch, args), daemon=True, name="live-run"
+                target=self._run,
+                args=(Scope(project_id=project_id), stack, session, run, launch, args),
+                daemon=True,
+                name="live-run",
             )
             run.thread.start()
             if self._reaper is None:
                 self._reaper = threading.Thread(target=self._reap, daemon=True, name="live-reaper")
                 self._reaper.start()
 
-    def _run(self, project_id: str, session: _Session, run: _Run, launch: Launch, arguments: Sequence[str]) -> None:
+    @contextmanager
+    def serving(
+        self,
+        workspace: Path,
+        stack: Stack,
+        launches: Sequence[Launch],
+        scope: Scope,
+        cancelled: Callable[[], bool],
+        longest: float = 300,
+    ) -> Iterator[Served]:
+        """Run the servers of a project that is being worked on, in a copy of its own that is deleted afterwards."""
+        session = _Session(self._broker, workspace)
+        runs: dict[str, _Run] = {}
+        taken: set[int | None] = set()
+        try:
+            for launch in launches:
+                run = runs[launch.title] = _Run()
+                run.port = launch.port if launch.port not in taken and _is_free(launch.port) else _free_port()
+                taken.add(run.port)
+                if launch.lines and len(launches) > 1:
+                    run.port = None
+                run.thread = threading.Thread(
+                    target=self._run, args=(scope, stack, session, run, launch, ()), daemon=True, name="served"
+                )
+                run.thread.start()
+            end = time.monotonic() + longest
+            while any(not r.address and r.state != "ended" for r in runs.values()) and time.monotonic() < end:
+                if cancelled():
+                    raise OperationCancelled("Stopped.")
+                self._find_addresses(session, runs.values())
+                time.sleep(0.3)
+            yield Served([r.address for r in runs.values() if r.address], runs)
+        finally:
+            self._end(list(runs.values()))
+            if session.copy:
+                session.copy.remove()
+
+    def _run(
+        self, scope: Scope, stack: Stack, session: _Session, run: _Run, launch: Launch, arguments: Sequence[str]
+    ) -> None:
         stopped = run.stop.is_set
         entered = False
         try:
@@ -188,7 +242,6 @@ class LiveRuns:
             copy = session.enter(bool(launch.lines), stopped)
             entered = True
             run.state = "preparing"
-            stack = Stack(str(self._projects.get(project_id).toolchain))
             programs = {**stack.executables(session.workspace, launch.folder), **launch.programs}
             environment = {"HOST": "127.0.0.1"}
             if run.port:
@@ -206,7 +259,7 @@ class LiveRuns:
                     None if launch.lines else programs[argv[0]],
                     argv[1:],
                     argv,
-                    Scope(project_id=project_id),
+                    scope,
                     workspace=session.workspace,
                     folder=launch.folder,
                     environment=environment,

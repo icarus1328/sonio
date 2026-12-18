@@ -31,6 +31,9 @@ Python:
 - Type-annotate functions. Tests use pytest; give each test its own file through pytest's tmp_path.
 - A command line program starts with `python -m <module>`, so its file ends with `if __name__ == "__main__":` and a call
   of main. Start it once with an empty, new data file through run_script and subprocess, and look at what it prints.
+- A module that offers a web server has a module-level `app`, or a `create_app()` that works without arguments: every
+  parameter has a default, and settings such as the path of the database come from environment variables with defaults.
+  Tests pass their own values. Otherwise nobody can start the server.
 """
 tests = """
 Python:
@@ -40,4 +43,5 @@ Python:
 """
 design = """
 Python: packages are PyPI packages. A module path looks like app/store.py.
+A web server is one module with `create_app()`, in which every parameter has a default, so that it starts without arguments.
 """

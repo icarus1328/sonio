@@ -15,21 +15,21 @@ class _Proposal(BaseModel):
 
 
 _TEST_FILE = re.compile(r"\.(?:test|spec)\.[cm]?[jt]sx?$")
-_MAX_CRITERIA = 40  # asking again costs minutes, so only extremes are refused
+_GROUP = 8  # tasks that a plan made without a model shows together. No list that a model writes has a limit.
 
 
 class FunctionalRequirement(_Proposal):
-    title: str = Field(min_length=3, max_length=120)
-    description: str = Field(min_length=3, max_length=800)
-    acceptance_criteria: list[str] = Field(min_length=1, max_length=6)
+    title: str = Field(min_length=3)
+    description: str = Field(min_length=3)
+    acceptance_criteria: list[str] = Field(min_length=1)
 
 
 class RequirementsSpec(_Proposal):
-    title: str = Field(min_length=3, max_length=80)
-    functional: list[FunctionalRequirement] = Field(min_length=1, max_length=12)
-    non_functional: list[str] = Field(max_length=6)
-    assumptions: list[str] = Field(max_length=8)
-    open_questions: list[str] = Field(max_length=5)
+    title: str = Field(min_length=3)
+    functional: list[FunctionalRequirement] = Field(min_length=1)
+    non_functional: list[str]
+    assumptions: list[str]
+    open_questions: list[str]
 
     def check(self) -> None:
         seen: set[str] = set()
@@ -41,11 +41,6 @@ class RequirementsSpec(_Proposal):
             seen |= set(found)
         self.functional = [f for f in self.functional if f.acceptance_criteria]
         criteria = [c.strip().lower() for f in self.functional for c in f.acceptance_criteria]
-        if len(criteria) > _MAX_CRITERIA:
-            raise ValueError(
-                f"{len(criteria)} acceptance criteria are too many. Combine them to at most {_MAX_CRITERIA}, without "
-                "leaving out any part of the request."
-            )
         if any(len(c) < 15 for c in criteria):
             raise ValueError("Every acceptance criterion must be a full sentence with a concrete expected result.")
 
@@ -99,7 +94,6 @@ def split_request(text: str) -> list[str]:
 class LanguageChoice(_Proposal):
     language: str = Field(
         min_length=1,
-        max_length=60,
         description="The programming languages to write this in, joined by +, for example python or go or "
         "python+javascript. Without HTML, CSS, SQL and data formats",
     )
@@ -122,14 +116,31 @@ class DecisionProposal(_Proposal):
 
 class ArchitecturePlan(_Proposal):
     overview: str
-    modules: list[ModuleDesign] = Field(min_length=1, max_length=14)
-    packages: list[str] = Field(max_length=12, description="Packages needed beyond the standard library")
-    decisions: list[DecisionProposal] = Field(max_length=5)
+    modules: list[ModuleDesign] = Field(min_length=1)
+    packages: list[str] = Field(description="Packages needed beyond the standard library")
+    decisions: list[DecisionProposal]
+    # The other documents of the plan step of Spec Kit. Empty where a project has nothing to say there.
+    research: str = Field("", description="What you compared before choosing the technologies, and why these won")
+    data_model: str = Field(
+        "", description="Every entity with its fields, types, rules and relations. Empty if no data is stored"
+    )
+    contracts: str = Field(
+        "",
+        description="Every route, command or message between parts of the software: its name, what is sent, what "
+        "comes back, and its errors",
+    )
+    quickstart: str = Field("", description="The few commands with which somebody sets up, starts and tries the result")
 
-    def check(self, managed: Collection[str] = ()) -> None:
+    def check(self, managed: Collection[str] = (), parts: Collection[str] = ()) -> None:
+        """`parts` are the folders of an application that each need at least one file, such as its pages."""
         paths = [normalise_path(m.path) for m in self.modules]
         if len(set(paths)) != len(paths):
             raise ValueError("Each module path may appear only once.")
+        if missing := [p for p in parts if not any(path.startswith(f"{p}/") for path in paths)]:
+            raise ValueError(
+                f"No file is planned in {', '.join(f'{p}/' for p in missing)}. This application consists of "
+                f"{', '.join(f'{p}/' for p in parts)}, and every part needs its files."
+            )
         for module, path in zip(self.modules, paths, strict=True):
             check_product_path(path, managed)
             if path.endswith(".py") and not path.endswith("__init__.py") and not module.public_interface:
@@ -138,22 +149,25 @@ class ArchitecturePlan(_Proposal):
             module.uses = [u for u in map(normalise_path, module.uses) if u in paths and u != path]
 
 
+Engineer = Literal["backend_engineer", "frontend_engineer", "database_engineer", "integration_engineer"]
+
+
 class TaskProposal(_Proposal):
-    key: str = Field(min_length=1, max_length=40, description="Short unique name: T1, T2 and so on")
-    title: str = Field(min_length=3, max_length=120)
-    description: str = Field(min_length=10, max_length=2000)
-    role: Literal["backend_engineer", "database_engineer", "integration_engineer"]
-    files: list[str] = Field(min_length=1, max_length=4, description="Source files this task creates or changes")
+    key: str = Field(min_length=1, description="Short unique name: T1, T2 and so on")
+    title: str = Field(min_length=3)
+    description: str = Field(min_length=10)
+    role: Engineer
+    files: list[str] = Field(min_length=1, description="Source files this task creates or changes")
     depends_on: list[str] = Field(description="Keys of the tasks that must be finished first")
 
 
 class MilestoneProposal(_Proposal):
     title: str
-    tasks: list[TaskProposal] = Field(min_length=1, max_length=8)
+    tasks: list[TaskProposal] = Field(min_length=1)
 
 
 class EngineeringPlan(_Proposal):
-    milestones: list[MilestoneProposal] = Field(min_length=1, max_length=5)
+    milestones: list[MilestoneProposal] = Field(min_length=1)
 
     @property
     def tasks(self) -> list[TaskProposal]:
@@ -169,6 +183,9 @@ class EngineeringPlan(_Proposal):
         order_packages_last(self)
         tasks = self.tasks
         keys = [t.key for t in tasks]
+        for task in tasks:  # the pages and the tables have engineers of their own
+            if (role := role_for(task.files[0])) != "backend_engineer":
+                task.role = role
         owner: dict[str, str] = {}
         for task in tasks:
             for path in task.files:
@@ -197,12 +214,19 @@ def _ordered(modules: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
     return [f for f in files if f not in packages] or packages, packages if len(packages) < len(files) else []
 
 
+def role_for(path: str) -> Engineer:
+    """Who writes a file of an application that has folders for its server, its pages and its tables."""
+    if path.startswith("frontend/"):
+        return "frontend_engineer"
+    return "database_engineer" if path.startswith("database/") or path.endswith(".sql") else "backend_engineer"
+
+
 def _task(number: int, title: str, owned: list[str], description: str) -> TaskProposal:
     proposal = TaskProposal(
         key=f"T{number}",
         title=title[:120],
         description=description[:2000].ljust(10, "."),
-        role="backend_engineer",
+        role=role_for(owned[0]),
         files=owned[:1],
         depends_on=[f"T{n}" for n in range(1, number)],
     )
@@ -223,9 +247,13 @@ def plan_for(modules: list[dict[str, Any]], *, parallel: bool = False) -> Engine
         for n, (task, file) in enumerate(zip(tasks, files, strict=True)):
             task.depends_on = [f"T{files.index(u) + 1}" for u in files[:n] if u in uses[file]]
     if packages:  # package files come last and need no task of their own
-        tasks[-1].files = [*tasks[-1].files, *packages]
-        tasks[-1].description += f"\n\nAlso write {', '.join(packages)}."
-    return EngineeringPlan(milestones=[MilestoneProposal(title="Implementation", tasks=tasks)])
+        last = next((t for t in reversed(tasks) if t.files[0].endswith(".py")), tasks[-1])
+        last.files = [*last.files, *packages]
+        last.description += f"\n\nAlso write {', '.join(packages)}."
+    # The order comes from `depends_on`, so the split changes only the grouping.
+    parts = [tasks[n : n + _GROUP] for n in range(0, len(tasks), _GROUP)]
+    titles = ["Implementation", *(f"Implementation, part {n}" for n in range(2, len(parts) + 1))]
+    return EngineeringPlan(milestones=[MilestoneProposal(title=t, tasks=p) for t, p in zip(titles, parts, strict=True)])
 
 
 def main_plan(modules: list[dict[str, Any]]) -> EngineeringPlan:
@@ -338,10 +366,10 @@ def _reachable(graph: dict[str, set[str]], start: str) -> set[str]:
 
 
 class Diagnosis(_Proposal):
-    root_cause: str = Field(min_length=10, max_length=1500)
+    root_cause: str = Field(min_length=10)
     fault: Literal["implementation", "unit_test", "acceptance_test"]
-    files: list[str] = Field(min_length=1, max_length=5, description="Files that must change")
-    fix_instructions: str = Field(min_length=10, max_length=2500)
+    files: list[str] = Field(min_length=1, description="Files that must change")
+    fix_instructions: str = Field(min_length=10)
 
 
 class ReviewFinding(_Proposal):
@@ -349,11 +377,11 @@ class ReviewFinding(_Proposal):
     category: Literal["correctness", "error_handling", "security", "data_integrity", "concurrency", "other"]
     path: str
     line: int | None
-    message: str = Field(min_length=10, max_length=1000, description="What goes wrong, and for which input")
+    message: str = Field(min_length=10, description="What goes wrong, and for which input")
 
 
 class ReviewReport(_Proposal):
-    findings: list[ReviewFinding] = Field(max_length=10)
+    findings: list[ReviewFinding]
 
 
 class FindingStatus(_Proposal):
@@ -383,7 +411,8 @@ def check_product_path(path: str, managed: Collection[str] = ()) -> None:
     folders, name = path.split("/")[:-1], path.rsplit("/", 1)[-1]
     if "tests" in folders or name.startswith("test_") or name == "conftest.py" or _TEST_FILE.search(name):
         raise ValueError(f"{path}: do not plan test files. Tests are added separately.")
-    if path in {".gitignore", "README.md", *managed}:
+    inside = path.split("/", 1)[1] if path.count("/") == 1 else path  # a part of the project has files of its own
+    if path in {".gitignore", "README.md", *managed} or inside in managed:
         raise ValueError(f"{path} is managed by the platform. Do not plan it.")
 
 

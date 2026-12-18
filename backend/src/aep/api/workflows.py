@@ -2,6 +2,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
@@ -9,6 +10,7 @@ from aep.api.common import ContainerDep, as_dict
 from aep.application.container import Container
 from aep.database.models import (
     AcceptanceCriterion,
+    AgentDefinition,
     AgentRun,
     Approval,
     ChangeSet,
@@ -16,6 +18,7 @@ from aep.database.models import (
     Deliverable,
     Evidence,
     Finding,
+    Instruction,
     Milestone,
     Requirement,
     Task,
@@ -27,18 +30,31 @@ from aep.database.models import (
     Workflow,
 )
 from aep.domain.errors import NotFoundError
+from aep.domain.states import ACTIVE_WORKFLOW
 from aep.git_integration.repository import GitRepository
+from aep.orchestration.dialogue import tell
+from aep.orchestration.proof import render_proof
 
 router = APIRouter(tags=["workflows"])
 
 
 class WorkflowIn(BaseModel):
-    request: str = Field(max_length=20_000)
+    request: str = Field(max_length=400_000)
 
 
 class DecisionIn(BaseModel):
     approved: bool
     comment: str | None = Field(None, max_length=2000)
+
+
+class MessageIn(BaseModel):
+    text: str = Field(min_length=1, max_length=4000)
+    task_id: str | None = None  # None tells everybody
+
+
+class PullRequestIn(BaseModel):
+    title: str = Field(min_length=1, max_length=200)
+    body: str = Field("", max_length=60_000)
 
 
 @router.post("/projects/{project_id}/workflows", status_code=201)
@@ -71,6 +87,7 @@ def get_workflow(workflow_id: str, c: ContainerDep) -> dict[str, Any]:
         ("changes", ChangeSet, ChangeSet.created_at),
         ("findings", Finding, Finding.created_at),
         ("approvals", Approval, Approval.created_at),
+        ("instructions", Instruction, Instruction.created_at),
     ]
     with c.db.session() as s:
         for name, model, order in sections:
@@ -82,9 +99,42 @@ def get_workflow(workflow_id: str, c: ContainerDep) -> dict[str, Any]:
             depends.setdefault(link.task_id, []).append(link.depends_on_id)
         for task in result["tasks"]:
             task["depends_on"] = depends.get(task["id"], [])
+        titles = {(d.role, d.version): d.title for d in s.scalars(select(AgentDefinition))}
+        for run in result["agent_runs"]:
+            run["title"] = titles.get((run["role"], run["definition_version"]))
         deliverable = s.scalar(select(Deliverable).where(Deliverable.workflow_id == workflow_id))
         result["deliverable"] = as_dict(deliverable) if deliverable else None
+    result["picture"] = False
     return result
+
+
+@router.post("/workflows/{workflow_id}/messages", status_code=201)
+def send_message(workflow_id: str, body: MessageIn, c: ContainerDep) -> dict[str, Any]:
+    return as_dict(tell(c.db, c.events, workflow_id, body.text, body.task_id))
+
+
+@router.get("/workflows/{workflow_id}/proof")
+def proof(workflow_id: str, c: ContainerDep, download: bool = False) -> HTMLResponse:
+    """One page to pass on: every requirement, its test and the result."""
+    workflow = _workflow(c, workflow_id)
+    with c.db.session() as s:
+        report = s.scalar(select(Deliverable.report).where(Deliverable.workflow_id == workflow_id))
+    if report is None:
+        raise NotFoundError("There is no report yet. It is written when the work is finished.")
+    headers = {"Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:"}
+    if download:
+        headers["Content-Disposition"] = f'attachment; filename="proof-{workflow.id[:8]}.html"'
+    return HTMLResponse(render_proof(report, None), headers=headers)
+
+
+@router.get("/workflows/{workflow_id}/pull-request")
+def preview_pull_request(workflow_id: str, c: ContainerDep) -> dict[str, Any]:
+    return c.pull_requests.preview(workflow_id)
+
+
+@router.post("/workflows/{workflow_id}/pull-request", status_code=201)
+def open_pull_request(workflow_id: str, body: PullRequestIn, c: ContainerDep) -> dict[str, Any]:
+    return {"url": c.pull_requests.open(workflow_id, body.title, body.body)}
 
 
 @router.post("/workflows/{workflow_id}/{action}")
@@ -96,7 +146,11 @@ def control(
     getattr(c.workflows, action)(workflow_id)
     if action == "accept":  # its downloads only take space now, and are made again when needed
         project = c.projects.get(_workflow(c, workflow_id).project_id)
-        c.broker.sandbox_of(c.projects.workspace(project)).remove()
+        with c.db.session() as s:
+            active = select(Workflow.id).where(Workflow.project_id == project.id, Workflow.status.in_(ACTIVE_WORKFLOW))
+            busy = s.scalar(active.limit(1)) is not None  # the next stage of an application has begun already
+        if not busy:
+            c.broker.sandbox_of(c.projects.workspace(project)).remove()
     return as_dict(_workflow(c, workflow_id))
 
 

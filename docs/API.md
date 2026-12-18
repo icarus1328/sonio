@@ -8,17 +8,25 @@ Errors have the form `{"error": {"code": "conflict", "message": "..."}}`. Invali
 |---|---|
 | `GET /health`, `GET /resources`, `GET /settings` | State of the platform, hardware use, active configuration |
 | `GET /agents` | Role definitions, and the working methods (`guides`) that are added when a model has skills turned on |
+| `POST /agents`, `PUT /agents/{role}`, `DELETE` | Copy an agent that writes code or tests with `{base_role, name, extra}`; change or delete a copy. `extra` is what only this agent is told |
 | `GET /projects`, `POST /projects` | List; create with `{name, objective, sources, language}`. `language` is `python`, `javascript`, `typescript`, `any` (another one, as the request says) or `null`, which lets the request decide. `sources` is a list of `{location, folder}`, at most 8: a GitHub link or the full path of a local Git repository, and the folder it gets if there are several. Answers when everything is copied |
 | `GET /projects/{id}`, `DELETE /projects/{id}` | Details; delete for good, with files and history. Refused while work is active |
-| `PATCH /projects/{id}/settings` | `{require_plan_approval, team, parallel}`. `team` uses several agents for small work too, and `parallel` (1 to 8) is how many work at the same time |
+| `PATCH /projects/{id}/settings` | `{require_plan_approval, team, parallel, race, models}`. `race` lets two agents compete for each difficult task. `models` is `{escalate, start, cloud}`: go on with larger local models after failures, a small model for easy tasks, and a cloud model as the last resort. `team` uses several agents for small work too, and `parallel` (1 to 8) is how many work at the same time |
 | `GET /projects/{id}/files`, `.../files/content?path=`, `.../git` | Browse files and history |
 | `POST /projects/{id}/workflows` | Start work with `{request}`. One at a time per project |
+| `GET /projects/{id}/lessons`, `DELETE /projects/{id}/lessons/{lesson}` | What went wrong in this project and what helped; forget one |
 | `GET /projects/{id}/run/programs` | What can be started: `{title, web, first}`. The play button starts those with `first`, which belong together |
 | `POST /projects/{id}/run`, `GET`, `DELETE` | Start with `{program, arguments}`; output of `?program=` since the character `?since=`, its state and address, and those of all `programs`; stop and delete the copy. Refused while work is active. Ends by itself when nobody has asked for the state for 5 minutes |
 | `POST /projects/{id}/run/input`, `/run/stop` | Send a line with `{program, text}`; stop `{program}`, or all with `null`, but keep what they saved |
 | `GET /workflows/{id}` | Everything about one request: criteria, tasks, agents, commands, tests, evidence, findings |
 | `GET /workflows/{id}/diff` | All changes of this request |
-| `POST /workflows/{id}/pause`, `/resume`, `/cancel`, `/accept` | Control. `accept` merges into the main branch |
+| `POST /workflows/{id}/pause`, `/resume`, `/cancel`, `/accept` | Control. `accept` merges into the main branch and, in an application that is built in stages, starts the next stage |
+| `POST /projects/{id}/stages/continue` | Build the next stage, or again the one whose work failed or was stopped. `GET /projects/{id}` lists `stages` |
+| `POST /workflows/{id}/messages` | Tell the agents `{text, task_id}` while they work. `null` is for everybody |
+| `PUT /tasks/{id}/crew` | `{crew: [{agent, model_id}]}` for a task that has not started. Several compete; an empty list leaves it to Sonio |
+| `GET /workflows/{id}/proof` | The proof report, one HTML page. `?download=true` saves it |
+| `GET /workflows/{id}/picture` | The last picture of the pages that were tried in a browser |
+| `GET /workflows/{id}/pull-request`, `POST` | What would be published, or why that is not possible; publish it with `{title, body}` |
 | `POST /approvals/{id}` | `{approved, comment}` |
 | `GET /tasks/{id}/history`, `/agent-runs/{id}/tool-calls`, `/test-runs/{id}/results`, `/commands/{id}/output` | Detailed records |
 | `GET /models`, `POST /models/refresh`, `PATCH /models/{id}` | Models and their settings |

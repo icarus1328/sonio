@@ -25,6 +25,8 @@ The platform runs code written by a language model. Treat that code as untrusted
 | A website you visit calls the API | The API listens on 127.0.0.1 and checks the Host and Origin headers | Backend |
 | An imported repository runs Git hooks | Hooks are disabled for every Git command | Git options |
 | A repository link makes Git do something else | Only `github.com` links are accepted, and they are rebuilt from their parts. Links with a password are refused. Git may use HTTPS only and does not fetch submodules | Import, Git options |
+| A page that agents try out attacks the browser, or reaches your files, sign-ins or local services | Edge or Chrome runs with an empty profile of its own, which is deleted afterwards, and its own sandbox. Every request to another address than the servers of this project is refused | Browser |
+| Something is published by mistake | Only you can open a pull request, in a window that names the repository, branch and account. One branch is sent, never with force | Interface, Git options |
 | Your work is overwritten | Imports are copies without a remote; each request has its own branch; you merge | Git strategy |
 
 If Windows cannot make the container, the platform refuses to run project code. Two settings allow weaker isolation, and **Neural Core** then says so. Leave both false:
@@ -47,6 +49,8 @@ Until 2026-12-16, project code ran in the project folder. It could replace the G
 
 - **Some commands can use the internet:** those that install packages, all commands of agents in projects of other languages, because their tools download while they build, and programs that you start with the play button. They cannot read your files, but they could send away the project itself. Do not give Sonio code that must not leave the computer together with packages you do not trust.
 - **A web application that you open from the play button runs in your browser,** as any website does. Only its server is confined.
+- **The browser that tries out pages runs under your account,** not in the project's container, because it could not start there. It is confined like every page you visit.
+- **A cloud model as the last resort sends code away without asking again.** It is off until you choose one for a project. The activity log says when it is used.
 - **Agents choose and install packages themselves.** A model can pick a malicious package, or one whose name it made up and somebody else registered. Package managers of other languages may also run install scripts. All of this runs in the container, but with the abilities listed here.
 - **Code can read and change its own project's copy,** including what it downloaded, so a malicious package can falsify the tests of the project that uses it.
 - **Windows containers are not virtual machines.** They are what the Microsoft Edge browser uses for web pages. An unknown flaw in Windows could let code out. Programs and Windows files that every account may read can be read.
@@ -62,7 +66,7 @@ Until 2026-12-16, project code ran in the project folder. It could replace the G
 
 `setup.ps1` generates the database password and stores it only in `.env`, which Git ignores. Configuration objects hide connection strings, so they do not reach logs. To change the password, change it in PostgreSQL for the role `aep` and edit `.env`.
 
-**GitHub.** You sign in on GitHub's own page. Git Credential Manager, a part of Git for Windows, keeps the access in Windows. Sonio stores only the account name, in `secrets\github.json`, asks for the token when it lists repositories, and sends it only to GitHub. It never pushes. **Disconnect** makes Sonio forget the account; to sign out of the computer as well, run `git credential-manager github logout <account>`.
+**GitHub.** You sign in on GitHub's own page. Git Credential Manager, a part of Git for Windows, keeps the access in Windows. Sonio stores only the account name, in `secrets\github.json`, asks for the token when it lists repositories or opens a pull request, and sends it only to GitHub. It pushes only when you open a pull request. **Disconnect** makes Sonio forget the account; to sign out of the computer as well, run `git credential-manager github logout <account>`.
 
 API keys are entered in **Neural Core** and stored encrypted, not in the database or `.env`. The interface only ever gets the last four characters back. Keys do not appear in logs, transcripts or error messages. A key is sent only to the address it was entered for.
 

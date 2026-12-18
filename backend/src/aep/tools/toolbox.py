@@ -3,7 +3,7 @@
 import ast
 import fnmatch
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -34,6 +34,12 @@ SPECS = {
     for s in [
         _spec("list_files", "List all files in the project."),
         _spec("read_file", "Read a text file.", path="File path from the project root"),
+        _spec(
+            "find_affected",
+            "Show which other files and tests use a file, directly or through others. Ask before you change something "
+            "that exists.",
+            path="File path from the project root",
+        ),
         _spec("search_text", "Find lines containing some text, in all files.", text="Text to find, not a pattern"),
         _spec(
             "write_file",
@@ -116,6 +122,7 @@ class Actions:
     run_script: Callable[[str], ToolResult]  # takes the path of a script in the project
     check_finish: Callable[[], str | None] = lambda: None  # always refuses
     check_quality: Callable[[], str | None] = lambda: None  # refuses a limited number of times
+    affected: Callable[[str], ToolResult] = lambda _: ToolResult(False, "Not available.")
     run_command: Callable[[str, str, float], ToolResult] = lambda *_: ToolResult(False, "Not available.")
     syntax_problem: Callable[[str, str], str | None] = lambda path, content: (
         python_syntax_problem(path, content) if path.endswith(".py") else None
@@ -124,20 +131,31 @@ class Actions:
     scratch: str = "_aep_scratch.py"  # where run_script puts its script
 
 
+Extra = Mapping[str, tuple[ToolSpec, Callable[[dict[str, Any]], ToolResult]]]
+
+
 class Toolbox:
-    def __init__(self, workspace: Path, permissions: Permissions, actions: Actions) -> None:
+    def __init__(self, workspace: Path, permissions: Permissions, actions: Actions, extra: Extra | None = None) -> None:
+        """`extra` are tools of one kind of agent, such as handing out tasks. They get their arguments as they are."""
         self._workspace = workspace
         self._permissions = permissions
         self._actions = actions
+        self._extra = dict(extra or {})
         self._unchanged_result: ToolResult | None = None
         self._early_finishes = {"checks": 0, "quality": 0}
 
     @property
     def specs(self) -> list[ToolSpec]:
-        return [spec for name, spec in SPECS.items() if name in self._permissions.tools]
+        own = [spec for name, spec in SPECS.items() if name in self._permissions.tools]
+        return [*own, *(spec for spec, _ in self._extra.values())]
 
     def execute(self, name: str, arguments: dict[str, Any]) -> ToolResult:
         """Run one tool call. Problems the model can fix are returned to it, not raised."""
+        if name in self._extra:
+            try:
+                return self._extra[name][1](arguments)
+            except PolicyViolationError as exc:
+                return ToolResult(False, exc.message)
         if name not in SPECS or name not in self._permissions.tools:
             return ToolResult(False, f"There is no tool '{name}'. Available: {', '.join(s.name for s in self.specs)}.")
         arguments = _renamed(SPECS[name], arguments)
@@ -176,6 +194,12 @@ class Toolbox:
         if len(text) > _MAX_READ_CHARS:
             text = f"{text[:_MAX_READ_CHARS]}\n... [file continues, {len(text)} characters in total]"
         return ToolResult(True, text or "(the file is empty)")
+
+    def _find_affected(self, path: str) -> ToolResult:
+        target = resolve_in_workspace(self._workspace, path)
+        if not target.is_file():
+            return ToolResult(False, f"{path} does not exist.")
+        return self._actions.affected(self._relative(target))
 
     def _search_text(self, text: str) -> ToolResult:
         if not text.strip():

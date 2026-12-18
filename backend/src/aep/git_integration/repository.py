@@ -1,5 +1,6 @@
 """A small, safe wrapper around the git command line."""
 
+import re
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -242,6 +243,24 @@ class GitRepository:
     def tracked_files(self) -> list[str]:
         listed = self._git("ls-files", "-z", "--cached", "--others", "--exclude-standard")
         return sorted(f for f in listed.split("\0") if f and (self.path / f).is_file())
+
+    def count(self, base: str, head: str) -> int:
+        return int(self._git("rev-list", "--count", f"{base}..{head}").strip())
+
+    def push(self, branch: str, address: str, name: str) -> None:
+        """Publish one branch under `name`. What is there already is never overwritten."""
+        shown = re.sub(r"//[^/@]*@", "//", address)
+        try:
+            run_git(self.path, *_REMOTE, "push", "-q", address, f"refs/heads/{branch}:refs/heads/{name}", timeout=900)
+        except subprocess.TimeoutExpired as exc:
+            raise GitError(f"Sending the branch to {shown} took longer than 15 minutes.") from exc
+        except GitError as exc:
+            lower = exc.message.lower()
+            if any(w in lower for w in ("403", "permission", "denied", "not found", "authentication", "username")):
+                raise GitError(f"The connected account may not write to {shown}. Nothing was published.") from exc
+            if "rejected" in lower:
+                raise GitError(f"{shown} has another branch called {name}. Nothing was published.") from exc
+            raise GitError(f"The branch could not be sent to {shown}: {exc.message[-600:]}") from exc
 
     def log(self, limit: int = 50) -> list[dict[str, str]]:
         raw = self._git("log", f"-{limit}", "--format=%H%x1f%an%x1f%aI%x1f%s", check=False)

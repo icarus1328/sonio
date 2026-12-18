@@ -17,66 +17,40 @@ PostgreSQL (port 5433): all state and the workflow checkpoints
 Ollama (port 11434) or llama-server: inference; cloud providers only if connected
 ```
 
-## Who decides what
+## How a piece of work is done
 
-Code decides the workflow. A model only fills in content: a specification, a plan, a file, a diagnosis. Every answer is validated, and no answer can change the state of a task.
+There is no fixed pipeline. A piece of work has four steps (`orchestration/graph.py`), and what happens inside them is decided by the agents (`orchestration/lead.py`):
 
-```
-prepare > requirements > architecture > environment > plan > approve_plan
-   > [ dispatch > implement > verify (> repair > verify)* ]*
-   > review (> address_review) > final_verify > report
-```
+1. **Prepare.** The work gets its own Git branch.
+2. **Lead.** A lead agent reads the request and the project and decides everything: what to build first, the languages, frameworks and database, the folders, the tests, and what it does itself or hands out. It writes files, runs commands and hands tasks to other agents with the tool `hand_out_tasks`.
+3. **Verify.** A verify agent builds, starts and uses the result and reports on every acceptance criterion. What it does not confirm goes back to the lead, up to `AEP_MAX_REPAIR_ATTEMPTS` times. Its report is the verdict. A criterion that it does not mention counts as not confirmed.
+4. **Report.** What was done is written to `docs/delivery/` in the project, from the record.
 
-- **Crash safety.** LangGraph saves a checkpoint in PostgreSQL after each stage. A stage that was interrupted runs again, and each stage tolerates that. An advisory lock stops a second backend from running the same work.
-- **Pause and cancel** take effect between stages; cancel also stops a running command or model call.
-- **States.** Every task state change goes through one transition table (`domain/states.py`) and is stored with its reason.
-
-## Evidence
-
-A specification that leaves something out would make every later check meaningless. The request is therefore split into exact quotes, code checks that the quotes cover it, and a quote without a criterion sends the specification back. After two attempts it becomes a criterion in the original words. Every agent also sees the original request.
-
-An agent that says it is finished only moves its task to *review required*. The verifier then builds the project and runs the tests itself. The database refuses a completed task without an evidence record.
-
-Acceptance criteria are numbered. An independent QA agent writes tests named `test_ac_<number>_...`. (In JavaScript, the names start with `AC <number>:`.) The final verification reads the report of the test tool and maps each result to its criterion. Tests that cannot fail are rejected by inspecting their syntax tree. The verdict is calculated from these facts:
-
-| Verdict | Meaning |
-|---|---|
-| Verified | Every criterion has a passing test, all tests pass, every task is complete, no serious finding is open |
-| Partially verified | Some criteria are proven |
-| Not verified, Failed, Blocked | As named. The report lists why |
-
-Failures that existed before the work began are recorded first and are not blamed on it.
+**The platform decides nothing about the software.** It chooses no technology, plans no tasks, runs no test of its own, inspects no code and refuses no "finished". It gives the agents a place to work that is closed off from the computer, runs them at the same time, merges their work and keeps the record.
 
 ## Agents
 
-Twelve roles are defined in `agents/roles.py` and stored, with versions, in the database. Each is named after a philosopher whose thinking fits the job: Socrates (requirements writer), Aristotle (product analyst), Plato (software architect), Confucius (project manager), Hypatia (main engineer), Leibniz (backend), Diderot (database), Spinoza (integration), Popper (QA), Descartes (debugging), William James (user tester) and Kant (code reviewer). The names are for people only; models are not told them. The interface repeats them in `frontend/lib/agents.ts`. They differ in instructions, tools and the paths they may write. A task's agent may write only the files its task owns. QA cannot change product code; the reviewer cannot write at all.
+Eleven roles are defined in `agents/roles.py` and stored, with versions, in the database. Each is named after a philosopher whose thinking fits the job: Socrates (requirements writer), Marcus Aurelius (lead), Plato (software architect), Leibniz (backend), Berkeley (frontend), Diderot (database), Spinoza (integration), Popper (QA), Descartes (debugging), Hume (verifier) and Kant (code reviewer). The names are for people only; models are not told them. The interface repeats them in `frontend/lib/agents.ts`. The texts say who an agent is and how it works with the others, not what code to write.
 
-**One or several.** A design with at most 8 modules (`AEP_MAIN_AGENT_MODULES`) becomes a single task for the main engineer, who writes code and acceptance tests, runs them, and gets failures back directly, without a separate diagnosis or model review. Its tests are inspected like those of the QA agent, the security scan still runs, and the user tester still tries the program from the request alone. The report says that one agent wrote both. Larger work, or a project with the setting `team`, is split among the other roles.
+**Handing out tasks.** The lead gives a list of tasks, each with a title, an agent and instructions. Each agent gets a working copy of the project as it is at that moment (a Git worktree under `worktrees/`, `orchestration/places.py`) and a container of its own, so nobody sees half-finished files of another. Up to `parallel` agents work at the same time (project setting, at most `AEP_MAX_PARALLEL_AGENTS`). When an agent finishes, its work is merged into the project. If two agents changed the same lines, the version of the one that finished first stays, and both the activity log and the lead are told. The lead gets every report back and goes on from there. Each task is a row in `tasks`, so the Plan tab shows them.
 
-**At the same time.** With the setting `parallel` above 1, every module becomes a task, and a task waits only for the modules that its own imports (`orchestration/team.py`). Each agent works in its own Git worktree under `worktrees/`, with its own container, so nobody sees half-finished files or changes what another agent is testing. Installed packages are shared through links. Finished work goes into the project one task at a time: it first takes over what others finished, and is tested again together with that. If two agents changed the same lines, the version of the agent whose task owns the file stays, and the activity log says so. The state of every task is in the database and its files are in the worktree, so pause, approval and a restart work as before. Languages without built-in support still have one engineer at a time, because their downloaded tools are in one shared folder. See [ADR 011](adr/011-parallel-agents.md).
+**Your own agents.** The developer can make copies of the agents that the lead can give tasks to, with a name and wishes of their own. The lead sees them in its list.
 
-If the model has skills turned on, code adds one short working method to the instructions, chosen by the activity (`agents/skills.py`). The methods are adapted from the Superpowers plugin; [its sources and the reasons for leaving parts out](../shared/skills/superpowers/README.md) are in the repository. A method never changes tools or permissions, and the model cannot choose one. Each run records which method it used.
+**Spec Kit.** The lead is told to work in the order of GitHub's Spec Kit and to keep its documents in `specs/` of the project: `spec.md`, `plan.md`, `data-model.md`, `contracts.md` and `tasks.md`. It records the acceptance criteria with the tool `set_criteria`. The project setting `principles` is the constitution: it comes first in what every agent is told. The Requirement Generator is the specify and clarify step for people. See `shared/spec-kit`.
 
-## Languages
+**Superpowers.** Each agent gets the working methods of the Superpowers skills that fit its work (`agents/skills.py`): the lead gets brainstorming, writing-plans, dispatching-parallel-agents, subagent-driven-development, executing-plans and verification-before-completion; engineers get test-driven-development; the debugging engineer systematic-debugging; the reviewer the two review skills; the verify agent verification-before-completion. They are on for every model unless turned off on the Models screen. See `shared/skills/superpowers`.
 
-Agents can use any language. Python, JavaScript and TypeScript have built-in support, with a [profile](../shared/languages/README.md): how to recognise it, its programs, the commands that build and test, and what agents are told. An *engine* (`testing/python_toolchain.py`, `testing/node_toolchain.py`) installs packages and reads test reports. A project uses a `Stack` of one or more languages, for example Python and TypeScript in two folders.
+**Stages.** A requirement with several user stories is built one story after the other (`orchestration/stages.py`, table `stages`). Each story is a piece of work of its own, with its own lead and verify agent, on top of the stories before it. The most important stories come first. Edge cases and the numbered requirements are the last stage. The scenarios of a story are its acceptance criteria, word for word, and the lead cannot replace them. The lead sees the whole requirement, so that names, data and interfaces fit later stages. A verified stage is merged and the next one starts by itself. In a new project a partly verified stage is merged too, and the stage list says so. Any other result waits for the developer, who merges it or builds the stage again. The setting `stages: false` builds everything in one piece of work.
 
-| | Python | JavaScript and TypeScript |
-|---|---|---|
-| Build | `compileall` | Every file is parsed; `tsc`; `npm run build` if there is one |
-| Tests | pytest | vitest, jest, `node --test`, or the project's own `npm test`, of which only success or failure is known |
-| Packages | Wheels only | npm without install scripts, confined, away from the project |
+**Messages.** What the developer says during the work is stored. An agent at work reads it before its next step (`orchestration/dialogue.py`).
 
-For all others, the platform knows nothing about the language (`testing/any_toolchain.py`):
+**No size limits.** No list that a model writes has a limit. What bounds one piece of work is how much a model can do in one run, which is why applications are built in stages. An agent takes at most `AEP_AGENT_MAX_STEPS` steps for a task, and the lead four times as many.
 
-1. If the request does not clearly name a built-in language, the model chooses one (`LanguageChoice`).
-2. The setup engineer installs tools and packages, creates the project files, and writes `sonio.json` with the commands that set up, build, test and start the project. It is finished when the platform has run them and seen a small test by name. If that fails, a second attempt starts from scratch.
-3. One main engineer does all the work.
-4. The final verification runs these commands in a new copy. A test belongs to criterion 3 if its name contains `AC3_` and the first characters of the request's id. The platform looks for these names in the output of the test command. If the command succeeds, the tests it names have passed; if it fails, only those count whose line says so. A criterion whose test is never named stays unverified.
+## Technology
 
-This is weaker than a test report: the platform cannot recognise a test that checks nothing.
+The agents choose every technology. Commands run in the sandbox of the project, which has the internet, so agents install tools and packages there themselves (`ExecutionBroker.shell`). The lead writes `sonio.json` with the commands that set up, build, test and start the software; the play button uses its `start` commands. The working copy of each agent has a sandbox of its own, and all of them use the tools that were downloaded for the project (`ExecutionBroker._project_tools`).
 
-Agents have a general tool, `run_command`, which runs any command line under the isolation described below. What a command prints helps the agent but proves nothing. In Python and JavaScript projects, `npm install <name>` and `pip install <name>` are handed to the platform, which installs the packages, and asks you first if `AEP_ASK_FOR_PACKAGES` is on.
+Projects made by earlier versions with built-in Python, JavaScript or TypeScript support keep their play button (`testing/launch.py`). New work in them is done like all other work.
 
 ## Running project code
 

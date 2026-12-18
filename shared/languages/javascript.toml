@@ -61,9 +61,8 @@ JavaScript:
   @testing-library/react in a .test.jsx file.
 """
 design = """
-JavaScript: packages are npm packages. Node's own modules need none: prefer node:http, node:sqlite, node:test and
-node:util over packages. A module path looks like src/store.js. Package.json is managed by the platform.
-A web page without much logic needs index.html at the top and files in src/. For a larger user interface choose the
-packages react and express only where needed: with react, list index.html, src/main.jsx and the components; building and
-test tools are added by the platform.
+JavaScript: packages are npm packages; Node's own modules such as node:http, node:sqlite and node:test need none. Which
+packages and frameworks to use is your decision. A module path looks like src/store.js. Package.json is managed by the
+platform. A web page needs index.html at the top and files in src/. With react, list index.html, src/main.jsx and the
+components; building and test tools are added by the platform.
 """

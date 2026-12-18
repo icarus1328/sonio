@@ -202,6 +202,9 @@ def test_a_forgotten_program_is_stopped(live, project, monkeypatch):
         ("python", {"api.py": "def create_app(db=None):\n    return FastAPI()\n"}, "uvicorn --factory api:create_app"),
         ("javascript", {"package.json": '{"scripts":{"start":"node a.js"}}', "a.js": "x.listen(1)"}, "npm start"),
         ("python", {"lib.py": "def add(a, b): return a + b\n"}, None),
+        # A server that cannot be created without arguments cannot be started by anybody.
+        ("python", {"api.py": "def create_app(store, folder=None):\n    return FastAPI()\n"}, None),
+        ("python", {"api.py": "def create_app(*, store):\n    return FastAPI()\n"}, None),
     ],
 )
 def test_programs_are_found(tmp_path, language, files, steps):
@@ -225,3 +228,20 @@ def test_usual_ports_and_parts_are_known(tmp_path):
         (tmp_path / path).write_text(text)
     found = find_launches(Stack("python+javascript"), tmp_path, list(files))
     assert {x.title: x.port for x in belong_together(found)} == {"api/main.py": 8000, "npm start in web": 3000}
+
+
+def test_plain_pages_of_an_application_start_beside_its_server(tmp_path):
+    files = {
+        "backend/pyproject.toml": "",
+        "backend/app/api.py": "def create_app(path=None):\n    return FastAPI()\n",
+        "backend/static/index.html": "",  # the server shows this one itself
+        "frontend/package.json": "{}",
+        "frontend/index.html": "",
+        "frontend/src/wells.js": "",
+    }
+    for path, text in files.items():
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text(text)
+    found = belong_together(find_launches(Stack("python+javascript"), tmp_path, list(files)))
+    assert [(x.title, x.folder) for x in found] == [("backend/app/api.py", ""), ("frontend/index.html", "frontend")]
+    assert "app.api:create_app" in found[0].steps[-1]
