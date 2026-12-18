@@ -2,6 +2,143 @@
 
 What was done, how it was tested, what failed, what is next. Newest session first.
 
+## 19 December 2026: Phase 1, third session
+
+Decisions from you during the session: **no Anthropic API any more** (the credit is used up), local models through Ollama only, no run on any cloud model unless you say so (DeepSeek included), and the web app run on local models without a time cap.
+
+### Done
+
+| Item | State |
+|---|---|
+| Full backend suite first | **486 passed** on the code as pushed. On the final code of this session: **491 passed** |
+| Prompt caching on Fable 5.2 | **It takes effect.** Measured on three reruns, see below |
+| Rest of item 4: budget fields, live cost, prices you can edit | **Done**, checked in the browser |
+| Item 5: model for each agent in each project, local only, pause on model errors | **Done** |
+| Merge tool for the lead | **Done** |
+| A list that arrives as text | **Refused with a clear error**, for every tool of an agent |
+| Git: exactly what the agent staged | **Done**, including files it removed with the commit |
+| Hidden checks moved into `evals/` | **Done**: four tasks, a runner, and a script for whole applications |
+| Qwen slowdown, Ollama context and GPU memory | **Measured**, see below |
+| Anthropic removed from Sonio | **Done**: default model local, key deleted, no cloud provider connected |
+| gpt-oss:20b on the three acceptance tasks | **3 of 3 passed**, about one minute each |
+| Web app with three stories on Fable 5.2 | **Stopped at your word** after stage 1 of 4. $7.76 spent |
+| Web app on local models (gpt-oss:20b) | **All four stages built and merged in about 30 minutes**; one scenario of stage 1 not confirmed |
+
+**Cost and caching.** Every model call is a row in `model_calls` with input, cache-read, cache-write and output tokens (`GET /workflows/{id}/usage`). Cost is worked out with four prices for each model: input, output, cache read, cache write. The list prices are in `model_runtime/prices.py`; in Neural Core you can set each of the four for a cloud model, and a model without a known price shows "price unknown" instead of $0. The project page shows cost, budget, tokens and the cached share while agents work, and has a panel "Budget and models of this project".
+
+**Models for a project.** `agent_models` in the settings of a project gives a role its own model there (`default` for all agents of the project). `local_only` refuses cloud models for the project: work pauses with a message naming the agent and the model, and nothing is sent. A model that keeps failing (after the three tries the gateway already makes), a rejected key or an empty account now **pauses** the work with the reason on the project page, where it failed the work before. Resume continues the same conversations.
+
+**Merge tool.** The work of a helper is no longer merged for the lead. Its report names the commit and the files; the lead looks at it (`git show` works in its shell) and calls `merge_task`. Where the task and the project changed the same lines nothing is merged, and the lead says what happens to those files: both versions between Git's markers for it to edit, the project's version, or the task's version.
+
+**Tool arguments.** Every tool of an agent is now checked against what it declares: a list must be a list, an object an object, required values must be there. The error says what was sent and what is wanted, so the model can call again. Both local models did exactly that in the runs below. The lenient reading of lists from the last session is gone.
+
+**Commits of agents.** Sonio still runs no Git in the copy's repository. It reads the commit, its folders and its files as plain files, and builds the same tree in the project. The result is compared with the tree the agent made; only if they are equal is it committed. What the agent did not stage stays uncommitted. If the objects cannot be read (after `git gc` in the copy), it falls back to committing everything.
+
+### Prompt caching and real cost (Fable 5.2, before Anthropic was removed)
+
+The three acceptance tasks again, with every call recorded. All three passed.
+
+| Task | Time | Real cost | Same tokens without the cache | Input read from the cache |
+|---|---|---|---|---|
+| Failing tests | 66 s | $0.35 | $0.75 | 81% |
+| Feature in three files | 182 s | $1.16 | $2.65 | 82% |
+| Bug from a stack trace | 71 s | $0.43 | $1.17 | 86% |
+| Total | | **$1.94** | $4.57 | |
+
+- Every call reads the whole earlier conversation from the cache and writes only what the last step added. Uncached input was 22 to 36 tokens for a whole task.
+- The cost of the last session's runs was reported as at most $4.56. With caching the real cost of such runs is about 40% of that.
+- **Size of the fixed part**, measured (it is what the first call of an agent reads from the cache in a new project): lead **4,864 tokens** (instructions, working methods and 17 tools), verify agent **2,628 tokens**, helpers about 2,400 by size of text. This is small next to a conversation of 10,000 to 90,000 tokens, so shortening it saves little.
+- What would save more, in order: (1) fewer and larger steps of the verify agent, which made as many calls as the lead; (2) not sending the file tree and README in the first message when the agent reads them anyway; (3) `run_command` has the longest description (1,100 characters), half of it Windows hints that only local models need.
+- **Found and changed:** when a conversation outgrew the window, Sonio shortened a little of the oldest part before every call. That changes the beginning each time, so nothing is read from the cache any more (and a local runtime reads the whole conversation again). It now shortens down to half of the window in one go and then leaves the beginning alone for many steps.
+
+### Local models: GPU memory and speed
+
+The GPU has 16 GB (NVIDIA RTX PRO 4000 Blackwell laptop). Measured with Ollama 0.40.22 at the context size Sonio sends (`num_ctx`), nothing else loaded. Ollama runs here with `OLLAMA_NUM_PARALLEL=4`, flash attention and an 8-bit KV cache.
+
+| Model | Context | Size in memory | Where it runs | Writes | Reads a prompt | Images |
+|---|---|---|---|---|---|---|
+| qwen3.8:27b | 32,768 | 21 GB | **47% CPU**, 53% GPU | 16 tokens/s | 690 tokens/s | yes |
+| qwen3.8:27b | 16,384 | 19 GB | 37% CPU, 63% GPU | 19 tokens/s | 750 tokens/s | yes |
+| qwen3.8:27b | 8,192 | 18 GB | 31% CPU, 69% GPU | 28 tokens/s | | yes |
+| **gpt-oss:20b** | 32,768 | 13 GB | **100% GPU** | **121 tokens/s** | 6,700 tokens/s | no |
+| qwen2.5:14b | 16,384 | 16 GB | 11% CPU, 89% GPU | 40 tokens/s | 1,800 tokens/s | no |
+| qwen3-vl:8b-instruct | 16,384 | 10 GB | 100% GPU | 92 tokens/s | 3,800 tokens/s | yes |
+| qwen2.5:7b | 16,384 | 7 GB | 100% GPU | 103 tokens/s | 4,300 tokens/s | no |
+| qwen2.5:3b | 16,384 | 3.6 GB | 100% GPU | 199 tokens/s | 9,000 tokens/s | no |
+
+- **Qwen 3.8 27B does not fit this GPU at any context.** Its weights alone are 16.5 GB. A smaller context only moves the share on the CPU from 47% to 31%.
+- **Why its steps got slow:** reading a conversation of 17,600 tokens took 26 to 38 seconds when its beginning had changed, and 1.8 seconds when it had not. Sonio's shortening changed the beginning with every step once the conversation passed 17,400 tokens (see above; fixed). Writing an answer with reasoning at 16 tokens a second adds a minute or two.
+- Of the models not installed, Sonio's library rates these as fitting the GPU with tool support: qwen3 14b, qwen2.5-coder 14b, deepseek-r1 14b, mistral-small 22b, gemma4 12b (images), qwen3.5 9b (images), ministral-3 14b (images). None was downloaded.
+
+### gpt-oss:20b against Qwen 3.8 27B
+
+The three acceptance tasks. "Passed" means verified by the verify agent, the tests of the project pass, and the hidden check passes.
+
+| Task | gpt-oss:20b | Qwen 3.8 27B |
+|---|---|---|
+| Failing tests | Passed, 76 s, 25 steps, 3 s a step | Passed, 773 s, 12 steps, 64 s a step |
+| Feature in three files | Passed, 71 s, 22 steps, 3 s a step | Passed at the second attempt, 1,342 s, 26 steps, 52 s a step |
+| Bug from a stack trace | Passed, 51 s, 28 steps, 2 s a step | Passed, 314 s, 15 steps, 21 s a step |
+| Pass rate | 3 of 3 at the first attempt | 3 of 3, one of them at the second attempt |
+
+What gpt-oss:20b did that is worth knowing:
+- It writes commands as on Linux (`python - <<'PY'`, `cat <<EOF`, `sed`, `/tmp`), which fail here. It reads the error and goes on another way, at the cost of steps.
+- It called tools that do not exist (`apply_patch`, `edit_file`) and recovered from the error.
+- It sent criteria as objects, was told that each must be one text, and sent them again correctly.
+- In the feature task its lead recorded no criteria, so the verify agent judged by the request alone.
+- Its verify agent tried to **change the code** in one task. It has no tools for that and its commands failed, but its final summary says it modified a function. Nothing was modified. A verify agent that reports things it did not do is a risk with this model.
+
+**Recommendation.** gpt-oss:20b for the lead, the helpers and the verify agent: it is the only strong model that runs fully on the GPU, and it is 10 to 25 times faster a step. Qwen 3.8 27B only where its judgement is worth the wait. For screenshots the verify agent needs a model that reads images: of the installed ones that is qwen3.8:27b (slow) and qwen3-vl:8b (fits the GPU, 92 tokens/s). gpt-oss:20b cannot read images. Two ways when the browser tool exists (Phase 4): the verify agent on gpt-oss:20b with qwen3-vl:8b describing the screenshots to it, or the verify agent on a model with images. Both models do not fit the GPU together, so each change of model costs about 6 seconds of loading.
+
+### Web app run on Fable 5.2 (stopped)
+
+Requirement: `evals/apps/task-board.md`, three user stories plus edge cases, built in four stages.
+
+- **Stage 1** (add tasks and see them): verified and merged. $5.08, lead 38 calls, verify agent 36 calls.
+- **Stage 2** was cancelled after 17 calls of the lead ($2.68) when you stopped the Anthropic API. Total **$7.76**.
+- **Helpers: not used.** The lead wrote the specification, the plan, the server, the page and the tests alone, in both stages. So the merge tool was not exercised by a real model.
+- **The verify agent rejected nothing.** It restarted the server five times with a fresh database, sent forms and read the HTML with scripts, and confirmed all three scenarios.
+- **Both agents looked for a browser.** The verify agent searched for Edge and Chrome, the lead tried to download Playwright. They checked the page by reading HTML with regular expressions, which says nothing about what a user sees or can click. A browser tool would have replaced about 15 scripts of the verify agent.
+- **A bug of Sonio stopped the run for 47 minutes.** The lead started its server and called `run_script`, which waited for the turn of the project that the lead's own server held. Fixed: scripts run in the agent's shell. Nothing was spent while it hung, and after the restart the lead went on from its saved conversation.
+- **Smaller findings:** `dir` in cmd answers "Access is denied" in the sandbox (PowerShell's `Get-ChildItem` works). A port stayed busy for a moment after `stop_process`. The lead tried `set_criteria` in a stage and was refused, as intended.
+
+### Web app run on local models
+
+The same requirement, every agent on gpt-oss:20b, no time cap. **All four stages were built and merged in about 30 minutes.** No story came near two hours. I did not check the application myself: what follows is what Sonio and its agents did.
+
+| Stage | Result | Time | Rounds back to the lead | Steps (lead / verify agent) |
+|---|---|---|---|---|
+| 1. Add tasks and see them | Partly verified (2 of 3), merged | 15 min | 4 | 160 / 169 |
+| 2. Move through the columns | Verified, merged | 7 min | 2 | 85 / 81 |
+| 3. Find by person and text | Verified, merged | 3 min | 0 | 30 / 16 |
+| 4. Edge cases and requirements | Verified, merged after one Resume | 4 min | 0 | 9 / 41 |
+
+- **Helpers: not used**, in any stage, as with Fable. The lead built everything itself, so no real model has called `hand_out_tasks` or `merge_task` yet. They are covered by the scripted tests only.
+- **The verify agent did reject work.** Stage 1 went back to the lead four times and stage 2 twice. In stage 2 it found that the page showed only one column although the interface for moving tasks existed, and the lead then built the three columns.
+- **Stage 1 stayed partly verified:** "the tasks are still there after a restart" was never confirmed. **This is most likely Sonio's fault and not the model's.** The app keeps its tasks in `tasks.json` in the project. Before every command of an agent Sonio makes the sandbox copy equal to the project again, which puts the old `tasks.json` back over what the running server wrote. I read this from the code and the transcripts and have not tested it yet. Fable avoided it by chance, by keeping its data in a folder that `.gitignore` names. It has to be fixed before applications are run in earnest (Phase 5).
+- **The pause on model errors worked as built.** In stage 4 gpt-oss:20b wrote a tool call three times that Ollama could not read (Python inside JSON). The work paused with that message on the project page. One Resume, and the stage finished verified.
+- **Steps wasted on the wrong form of a call:** `read_file` with `lines: "1-200"` was refused more than 25 times ("start and lines are whole numbers"), Linux commands (`cat`, `sleep`, `jq`, here-documents) about ten times, tools that do not exist (`open_file`, `list_files`, `run_file`) four times. The model recovered each time.
+- **Both models tried `set_criteria` in every stage** and were refused, because the scenarios of a stage are its criteria. The tool should not be offered there.
+- A new project is merged when it is partly verified. That rule is the platform's, from before the build brief, and it let stage 1 through with one scenario open.
+
+### Anthropic removed
+
+- The default model is local. No role and no project had a model of its own.
+- The Anthropic connection is removed in Sonio, which deletes the stored key. No cloud provider is connected, and Sonio reads no key from the environment.
+- Tests: the cloud tests use a fake transport and never open a connection. Evals: `evals/run.py` and `evals/build.py` refuse to start while an agent is set to a cloud model, unless `--cloud` is given.
+- Anthropic spending in this session before the stop: $1.94 for the caching measurement and $7.76 for the web app run.
+
+### Tests
+
+- Backend, whole suite, final code: 491 passed. Since then two small changes with their own tests passing: `run_script` in the agent's shell, and the guard in the eval scripts.
+- New tests: the merge tool with and without a clash, pause when a model keeps failing, models of a project and local only, cost with cached input, argument checks, a commit that holds only what was staged, a script while the agent's own program runs.
+- Interface component tests: 34 passed. The browser tests are still the old ones.
+- The test output shows "Windows fatal exception: access violation" lines from the sandbox code on every run. The tests pass; the cause is not looked into yet.
+
+### Next
+
+First what the runs showed, because local work depends on it: (1) data that a running program writes into the project is lost at the agent's next command; (2) `read_file` should take a range such as 1-200; (3) `dir` answers "Access is denied" in the sandbox; (4) `set_criteria` is offered in stages where it is always refused; (5) no model has used helpers yet, so `hand_out_tasks` and `merge_task` need a real run in which the lead is asked to hand out work. Then item 2 (live view), item 6 (edit format for each model), item 8 (delete leftover code) and the test that agents cannot read secrets.
+
 ## 18 December 2026, night: Phase 1, second session
 
 Decisions from you: relay with a list for each project plus a second PostgreSQL instance for projects (not built yet, Phase 5); $5 for each Fable task and $12 in total; DeepSeek after you add the key; push at the end of every session.

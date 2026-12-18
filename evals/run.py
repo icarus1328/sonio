@@ -35,6 +35,15 @@ def call(method: str, path: str, body: object = None) -> Any:
         return json.loads(response.read() or b"{}")
 
 
+def local_only(allowed: bool) -> None:
+    """Stop unless every agent would work on a model of this computer. A cloud model costs money with every task."""
+    listed = call("GET", "/models")
+    far = {m["id"]: f"{m['model_ref']} ({m['cloud']})" for m in listed["models"] if m["cloud"]}
+    used = sorted({far[a["model_id"]] for a in listed["assignments"] if a["model_id"] in far})
+    if used and not allowed:
+        sys.exit(f"Not started: agents are set to {', '.join(used)}. Say --cloud if that is really meant.")
+
+
 def copy_of(task: Path) -> Path:
     """The files of a task as a Git repository of their own, which is what Sonio takes a project from."""
     folder = Path(tempfile.mkdtemp(prefix="sonio-eval-")) / task.name
@@ -98,7 +107,9 @@ def main() -> None:
     parser.add_argument("tasks", nargs="*", help="names of folders under evals/tasks. Leave out for all")
     parser.add_argument("--budget", type=float, default=0, help="most dollars for each task. 0: no limit")
     parser.add_argument("--minutes", type=float, default=60, help="longest time for each task")
+    parser.add_argument("--cloud", action="store_true", help="allow agents on a cloud model, which costs money")
     given = parser.parse_args()
+    local_only(given.cloud)
     folders = sorted(p for p in (HERE / "tasks").iterdir() if (p / "task.json").is_file())
     chosen = [p for p in folders if not given.tasks or p.name in given.tasks]
     if unknown := set(given.tasks) - {p.name for p in folders}:

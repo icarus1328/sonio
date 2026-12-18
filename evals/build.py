@@ -1,6 +1,6 @@
 """Have a running Sonio build an application from a requirement, and record what happened.
 
-    python evals/build.py <requirement.md> <label> --budget DOLLARS [--minutes N]
+    python evals/build.py <requirement.md> <label> [--budget DOLLARS] [--minutes N]
 
 The requirement is given to a new project as it is. Sonio builds a requirement with several user stories in stages,
 one piece of work for each story, and its budget counts for one piece of work. So this script keeps the budget of the
@@ -15,7 +15,7 @@ import json
 import time
 from pathlib import Path
 
-from run import HERE, call
+from run import HERE, call, local_only
 
 ACTIVE = ("QUEUED", "RUNNING")
 
@@ -53,10 +53,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("requirement", type=Path)
     parser.add_argument("label")
-    parser.add_argument("--budget", type=float, required=True, help="most dollars for the whole build")
-    parser.add_argument("--minutes", type=float, default=90, help="longest time for one stage")
+    parser.add_argument("--budget", type=float, default=0, help="most dollars for the whole build. 0: no limit")
+    parser.add_argument("--cloud", action="store_true", help="allow agents on a cloud model, which costs money")
+    parser.add_argument("--minutes", type=float, default=0, help="longest time for one stage. 0: no limit")
     parser.add_argument("--project", help="the id of a project of an earlier call, to go on watching its build")
     given = parser.parse_args()
+    local_only(given.cloud)
     if given.project:
         project = call("GET", f"/projects/{given.project}")
     else:
@@ -77,6 +79,8 @@ def main() -> None:
         works = {w["id"]: call("GET", f"/workflows/{w['id']}") for w in detail["workflows"]}
         total = sum(w["spent"]["usd"] for w in works.values())
         active = [w for w in works.values() if w["status"] in ACTIVE]
+        if active and not given.budget:
+            continue
         if active:
             others = total - active[0]["spent"]["usd"]
             left = round(max(given.budget - others, 0.01), 2)

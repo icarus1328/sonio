@@ -5,7 +5,7 @@ Small software tasks that are given to a running Sonio, to see what it can do wi
     python evals/run.py <label> [--budget DOLLARS] [--minutes N] [task ...]
 
 Sonio must be running (`scripts\start.ps1`). The model that the agents use is the one set in Neural Core, so set it
-before a run and name it in the label. Results go to `evals/results/<label>.jsonl`, one line for each task.
+before a run and name it in the label. Both scripts refuse to start while an agent is set to a cloud model, unless `--cloud` is given: a cloud model costs money with every task. Results go to `evals/results/<label>.jsonl`, one line for each task.
 
 ## What a task is
 
