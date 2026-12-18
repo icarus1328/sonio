@@ -16,7 +16,7 @@ Decisions from you: relay with a list for each project plus a second PostgreSQL 
 | 3. Save each conversation, resume mid-conversation | **Done** |
 | 4. Budgets | Pausing for a budget now continues the conversation. Still missing: fields in the interface, cost shown live, prices you can edit |
 | Acceptance with Fable 5.2 | **3 of 3 passed** |
-| Acceptance with Qwen 3.8 27B | 2 of 3 passed; the third is being repeated after two fixes |
+| Acceptance with Qwen 3.8 27B | **3 of 3 passed**, the third at the second attempt, after two fixes in Sonio |
 | Acceptance with DeepSeek | Waiting for your key |
 
 **Git for agents.** `git` was on the sandbox's PATH, but the copy that commands run in had no repository, and the project's own `.git` is outside what a container may touch. It stays outside: a repository's settings and hooks decide which programs Git starts, and Sonio runs Git in the project. Each copy now has a small repository of its own that reads the project's history and cannot change it. `git status`, `diff`, `log` and `commit` work. When an agent commits, Sonio makes the same commit in the project with the agent's message, and never runs Git in the copy's repository. Known limit: Sonio's commit holds all changed files, also if the agent staged only some.
@@ -30,7 +30,7 @@ Three tasks on small Python projects (`evals/phase1.py`): fix three failing test
 | Task | Fable 5.2 | Qwen 3.8 27B | DeepSeek |
 |---|---|---|---|
 | Failing tests | Passed, 92 s, $1.18 | Passed, 12 min 53 s, free | Not run |
-| Feature in three files | Passed, 157 s, $2.60 | **Not finished**: paused after 60 minutes by the time budget | Not run |
+| Feature in three files | Passed, 157 s, $2.60 | First attempt not finished (paused after 60 minutes). **Passed after the fixes below: 22 min 24 s, free** | Not run |
 | Bug from a stack trace | Passed, 66 s, $0.78 | Passed, 5 min 17 s, free | Not run |
 
 Fable total: at most $4.56 of the $12. The cost counts input that the provider read from its cache at the full price, so the real cost is lower.
@@ -40,7 +40,7 @@ Fable total: at most $4.56 of the $12. The cost counts input that the provider r
 1. **The feature task with Qwen did not finish, and two bugs of Sonio were the reason.**
    - **Temporary files landed in the project.** Windows gives code in a container a folder for temporary files that does not exist, so Python used the folder it ran in. The tests of the project made dozens of `tmp...` folders there, and the model spent more than half an hour removing them. Fixed: the folder is made before every program starts.
    - **Criteria were garbled.** The model sent its list of criteria as text, and Sonio recorded every character as a criterion: 487 of them. Fixed: a list that arrives as text is read as a list, for criteria, tasks and the todo list.
-   - The code it wrote in the first 15 minutes was complete and its tests passed. The task is being repeated.
+   - The code it wrote in the first 15 minutes was complete and its tests passed. Repeated after both fixes, the task passed in 22 minutes.
 2. **A local model is slow on long conversations.** 25 model calls took 61 minutes, about 2.5 minutes each at the end, because the whole conversation is sent every time. Context compaction (Phase 3) should help.
 3. **Fable costs more than expected on small tasks**: $1.18 for a three-line fix. The verify agent alone made 11 model calls there. Prompt caching exists; whether it takes effect was not measured.
 4. `start_process` waited a fixed two seconds for a program's first output, which was too short while the PC was busy. It now waits until the program prints something or ends, at most 15 seconds.
