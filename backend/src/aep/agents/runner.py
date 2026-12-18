@@ -6,7 +6,7 @@ import logging
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Protocol, TypeVar
 
@@ -213,6 +213,7 @@ class AgentSession:
             if said := self._said_meanwhile():
                 conversation.append(Message("user", said))
             before_call()
+            watched = self._runner.watch(self.run_id)
             try:
                 result = self._runner.gateway.chat(
                     self.model,
@@ -222,6 +223,7 @@ class AgentSession:
                     temperature=temperature,
                     cancelled=self._cancelled,
                     reasoning_effort=effort,
+                    on_piece=watched.add,
                 )
             except (ProviderError, ResourceError) as exc:
                 # The gateway has tried again already where that can help. Now somebody has to look at it.
@@ -230,6 +232,7 @@ class AgentSession:
                     "The work is paused. Choose Resume to try again, or give this agent another model in the settings "
                     "of the project first."
                 ) from exc
+            watched.writing = False
             self._observe(result)
             effort = effort_after(result, self.model) or self._effort
             return result
@@ -275,7 +278,14 @@ class AgentSession:
 
     def _execute(self, toolbox: Tools, call: ToolInvocation) -> ToolResult:
         started = time.monotonic()
-        outcome = toolbox.execute(call.name, call.arguments)
+        shown = call.arguments.get("path") or call.arguments.get("command") or call.arguments.get("name")
+        self._runner.watch(self.run_id, fresh=False).doing = (
+            f"{call.name} {shown}"[:300] if isinstance(shown, str) else call.name[:100]
+        )
+        try:
+            outcome = toolbox.execute(call.name, call.arguments)
+        finally:
+            self._runner.watch(self.run_id, fresh=False).doing = None
         self._sequence += 1
         self._write_transcript("tool", name=call.name, arguments=call.arguments, ok=outcome.ok, result=outcome.text)
         # File contents are in Git and in the transcript; the row keeps only a short form.
@@ -307,6 +317,29 @@ class AgentSession:
         return outcome
 
 
+_SHOWN = 6000  # how much of what an agent is writing is kept to be looked at
+
+
+@dataclass
+class Watched:
+    """What an agent is doing at this moment, for somebody who looks on. Nothing of it is stored."""
+
+    text: str = ""  # the answer that it is writing now, or wrote last
+    thinking: str = ""
+    calling: str | None = None  # the tool that its answer calls, as soon as the model names it
+    doing: str | None = None  # the tool call that runs now
+    writing: bool = False
+
+    def add(self, kind: str, piece: str) -> None:
+        self.writing = True
+        if kind == "tool":
+            self.calling = piece
+        elif kind == "thinking":
+            self.thinking = (self.thinking + piece)[-_SHOWN:]
+        else:
+            self.text = (self.text + piece)[-_SHOWN:]
+
+
 class AgentRunner:
     def __init__(
         self, settings: Settings, db: Database, events: EventLog, gateway: ModelGateway, registry: AgentRegistry
@@ -316,6 +349,16 @@ class AgentRunner:
         self.events = events
         self.gateway = gateway
         self.registry = registry
+        self._watched: dict[str, Watched] = {}
+
+    def watch(self, run_id: str, fresh: bool = True) -> Watched:
+        """What is shown of an agent while it works. `fresh` starts anew, for the next answer of its model."""
+        if fresh or run_id not in self._watched:
+            self._watched[run_id] = Watched()
+        return self._watched[run_id]
+
+    def watched(self, run_id: str) -> Watched | None:
+        return self._watched.get(run_id)
 
     @contextmanager
     def session(
@@ -404,6 +447,7 @@ class AgentRunner:
         return last
 
     def _finish(self, session: AgentSession, status: str, error: str | None) -> None:
+        self._watched.pop(session.run_id, None)
         with self.db.session() as s:
             run = s.get_one(AgentRun, session.run_id)
             run.status, run.error, run.summary, run.finished_at = status, error, session.summary, utcnow()

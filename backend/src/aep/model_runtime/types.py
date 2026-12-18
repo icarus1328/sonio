@@ -49,6 +49,8 @@ class ChatRequest:
     keep_alive: str = "10m"
     seed: int | None = None
     supports_thinking: bool = False
+    # Called with every piece of the answer while it is written: its kind (text, thinking or tool) and the piece.
+    on_piece: Callable[[str, str], None] | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True)

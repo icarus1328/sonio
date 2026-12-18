@@ -111,6 +111,48 @@ def get_workflow(workflow_id: str, c: ContainerDep) -> dict[str, Any]:
     return result
 
 
+@router.get("/workflows/{workflow_id}/live")
+def live(workflow_id: str, c: ContainerDep) -> list[dict[str, Any]]:
+    """What every agent of this work is doing right now: the answer that its model is writing, the tool call that
+    runs, its todo list and its last calls. Only agents that are at work are listed."""
+    found = []
+    with c.db.session() as s:
+        running = select(AgentRun).where(AgentRun.workflow_id == workflow_id, AgentRun.status == "RUNNING")
+        titles = {(d.role, d.version): d.title for d in s.scalars(select(AgentDefinition))}
+        for run in s.scalars(running.order_by(AgentRun.created_at)):
+            calls = select(ToolCall).where(ToolCall.agent_run_id == run.id).order_by(ToolCall.created_at.desc())
+            last = [
+                {
+                    "tool": call.tool,
+                    "shown": next(
+                        (str(call.arguments[k])[:200] for k in ("path", "command", "name") if call.arguments.get(k)), ""
+                    ),
+                    "ok": call.ok,
+                }
+                for call in s.scalars(calls.limit(8))
+            ]
+            watched = c.agents.watched(run.id)
+            found.append(
+                {
+                    "run_id": run.id,
+                    "role": run.role,
+                    "title": titles.get((run.role, run.definition_version)),
+                    "purpose": run.purpose,
+                    "task_id": run.task_id,
+                    "model_ref": run.model_ref,
+                    "model_calls": run.inference_calls,
+                    "todo": run.todo or [],
+                    "calls": last[::-1],
+                    "writing": bool(watched and watched.writing),
+                    "text": watched.text if watched else "",
+                    "thinking": watched.thinking if watched else "",
+                    "calling": watched.calling if watched else None,
+                    "doing": watched.doing if watched else None,
+                }
+            )
+    return found
+
+
 @router.get("/workflows/{workflow_id}/usage")
 def usage(workflow_id: str, c: ContainerDep) -> dict[str, Any]:
     """What every call of a model used in this work, with what was read from the cache of the provider."""

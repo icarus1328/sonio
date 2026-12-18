@@ -5,6 +5,7 @@ import json
 import re
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 
 import httpx
@@ -19,6 +20,7 @@ from aep.model_runtime.types import (
     ModelInfo,
     ProviderHealth,
     ToolInvocation,
+    ToolSpec,
 )
 
 Progress = Callable[[int, int, str], None]  # bytes done, bytes in total, what is happening
@@ -151,6 +153,12 @@ class OllamaProvider:
                     for call in message.get("tool_calls") or []:
                         fn = call.get("function", {})
                         calls.append(ToolInvocation(fn.get("name", ""), fn.get("arguments") or {}))
+                    if request.on_piece:  # somebody watches the answer being written
+                        for part, piece in (("thinking", thinking[-1]), ("text", content[-1])):
+                            if piece:
+                                request.on_piece(part, piece)
+                        for call in message.get("tool_calls") or []:
+                            request.on_piece("tool", str(call.get("function", {}).get("name", "")))
                     if chunk.get("done"):
                         return ChatResult(
                             content="".join(content),
@@ -166,6 +174,27 @@ class OllamaProvider:
         except (httpx.HTTPError, json.JSONDecodeError) as exc:
             raise ProviderUnavailableError(f"The connection to Ollama failed: {exc or type(exc).__name__}") from exc
         raise ProviderUnavailableError("Ollama ended the response before it was complete.")
+
+
+def spelled_out(tool: ToolSpec) -> ToolSpec:
+    """Say in words what the items of a list look like.
+
+    The templates of some models, gpt-oss among them, show the model a list of objects only as "any[]". It then has to
+    guess the fields, and one that guesses wrong a few times stops using the tool.
+    """
+    notes = []
+    for name, schema in tool.parameters.get("properties", {}).items():
+        items = schema.get("items") if schema.get("type") == "array" else None
+        if not isinstance(items, dict) or items.get("type") != "object":
+            continue
+        required = set(items.get("required", []))
+        fields = []
+        for field, inner in items.get("properties", {}).items():
+            kind = " or ".join(f'"{v}"' for v in inner["enum"]) if inner.get("enum") else inner.get("type", "text")
+            what = f": {inner['description']}" if inner.get("description") else ""
+            fields.append(f'"{field}" ({kind}{"" if field in required else ", optional"}{what})')
+        notes.append(f" Each item of `{name}` is an object with these fields: {'; '.join(fields)}.")
+    return replace(tool, description=tool.description + "".join(notes)) if notes else tool
 
 
 _SWITCH = {"off": False, "on": True}
@@ -205,7 +234,7 @@ def _chat_body(request: ChatRequest) -> dict[str, Any]:
         "keep_alive": request.keep_alive,
     }
     if request.tools:
-        body["tools"] = [{"type": "function", "function": t.__dict__} for t in request.tools]
+        body["tools"] = [{"type": "function", "function": spelled_out(t).__dict__} for t in request.tools]
     if request.json_schema:
         body["format"] = request.json_schema
     if request.reasoning_effort:

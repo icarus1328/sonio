@@ -424,3 +424,14 @@ def test_cost_counts_cached_input_at_its_own_price():
     assert cost_of([Usage("deepseek-v4.1-flash", True, 2_000_000, 0, 1_000_000, 0, own)]) == (0.55, [])
     assert priced("deepseek-v4.1-flash", (None, 2.0, None, None)) is None
     assert priced("claude-fable-5-2", (None, None, None, None)) == Price(8, 40, 0.2, 10)
+
+
+def test_a_model_is_told_in_words_what_the_items_of_a_list_look_like():
+    from aep.model_runtime.ollama import spelled_out
+    from aep.orchestration.lead import _TASKS
+    from aep.tools.extras import RUN, TODO
+
+    said = spelled_out(_TASKS).description
+    assert 'Each item of `tasks` is an object with these fields: "title" (string: A few words); "agent"' in said
+    assert '"state" ("pending" or "in_progress" or "done")' in spelled_out(TODO).description
+    assert spelled_out(RUN) is RUN  # nothing to add where no list of objects is taken

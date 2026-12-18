@@ -12,6 +12,7 @@ import { Timeline } from "@/components/workspace/Timeline";
 import { Changes, Files } from "@/components/workspace/Code";
 import { Agents, Execution } from "@/components/workspace/Execution";
 import { Stages } from "@/components/Stages";
+import { Live } from "@/components/workspace/Live";
 import { ApprovalCard, Overview, Phases } from "@/components/workspace/Overview";
 import { Dialogue } from "@/components/workspace/Dialogue";
 import { Plan } from "@/components/workspace/Plan";
@@ -195,6 +196,7 @@ export default function Workspace() {
           <Phases workflow={w} />
         </div>
       )}
+      {w && w.status === "RUNNING" && <Live workflowId={w.id} />}
       {w && w.status !== "RUNNING" && <Phases workflow={w} />}
       {w && <Timeline workflow={w} />}
       {w && <ErrorNote>{w.error}</ErrorNote>}

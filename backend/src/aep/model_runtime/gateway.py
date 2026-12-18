@@ -80,6 +80,7 @@ class ModelGateway:
         seed: int | None = None,
         priority: int = 10,
         reasoning_effort: str | None = None,
+        on_piece: Callable[[str, str], None] | None = None,
     ) -> ChatResult:
         provider = self.registry.providers.get(model.provider)
         if provider is None:
@@ -98,6 +99,7 @@ class ModelGateway:
             keep_alive=self._settings.model_keep_alive,
             seed=seed,
             supports_thinking=model.supports_thinking,
+            on_piece=on_piece,
         )
         local = model.provider not in self.registry.cloud
         with self.scheduler.slot(model.model_ref, label, priority, cancelled, local):

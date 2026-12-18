@@ -69,8 +69,9 @@ S = TaskState
 _LINE = re.compile(r"^\W*AC\s*(\d+)\W{0,6}(not\s+confirmed|confirmed)\b\W*(.*)$", re.IGNORECASE | re.MULTILINE)
 _TASKS = ToolSpec(
     "hand_out_tasks",
-    "Give tasks to other agents. They work at the same time, each in a copy of the project as it is now, and none of "
-    "them sees what the others are doing. You get the report of each one when all are done. Their work is not in the "
+    "Give tasks to other agents. They are real: they start when you call this tool, work at the same time, each in a "
+    "copy of the project as it is now, and none of them sees what the others are doing. The call returns when all "
+    "are done, with the report of each one. Their work is not in the "
     "project then: you bring it in with merge_task, one task at a time, when you have looked at it. Give each task "
     "everything its agent has to know: no agent knows what you know.",
     {
@@ -246,13 +247,12 @@ class LeadNodes:
         report = ""
         for attempt in range(self._s.max_repair_attempts + 1):
             ctx.repo.commit_all("Work that was not committed before the verification")
-            criteria = self._s.requirements(ctx)[1]
+            criteria = self._criteria_to_judge(ctx)
             report, judged, cited = self._ask_verifier(ctx, criteria, found)
             # What it recorded with its tool counts. Its words are read only for what it did not record.
             found = {**read_verification(report, [c.number for c in criteria]), **judged}
             missing = [c for c in criteria if not found[c.number][0]]
-            unhappy = bool(missing) or (not criteria and "not confirmed" in report.lower())
-            if not unhappy or attempt == self._s.max_repair_attempts:
+            if not missing or attempt == self._s.max_repair_attempts:
                 break
             message = "The verify agent did not confirm everything. The lead goes on with what it found"
             self._s.events.emit("verification.fixing", message, ctx.scope(), level="warning")
@@ -263,14 +263,13 @@ class LeadNodes:
                 ctx,
                 "Fix what the verify agent found",
                 f"{self._brief(ctx)}\n\nThe work was handed in, and the verify agent built and used it. It did not "
-                f"confirm this:\n{listed or report[-4000:]}\n\nFind the cause of each point and fix it, yourself or by "
+                f"confirm this:\n{listed}\n\nIts report:\n{report[-3000:]}\n\nFind the cause of each point and fix it, "
+                "yourself or by "
                 "handing out tasks. Run what the verify agent ran, and see it work, before you finish.",
             )
         criteria = self._s.requirements(ctx)[1]
         confirmed = [found.get(c.number, (False, ""))[0] for c in criteria]
-        if not criteria:
-            overall = Verdict.NOT_VERIFIED if "not confirmed" in report.lower() else Verdict.VERIFIED
-        elif all(confirmed):
+        if all(confirmed):
             overall = Verdict.VERIFIED
         else:
             overall = Verdict.PARTIALLY_VERIFIED if any(confirmed) else Verdict.NOT_VERIFIED
@@ -463,6 +462,35 @@ class LeadNodes:
                     )
                 )
         return ToolResult(True, f"{len(criteria)} criteria are recorded. The verify agent checks them at the end.")
+
+    def _criteria_to_judge(self, ctx: RunContext) -> list[AcceptanceCriterion]:
+        """What the verify agent judges. If the lead recorded no criteria, the request itself is the one criterion.
+
+        So the verdict is always a judgement that the verify agent made and recorded. Nothing is read into the
+        words of its report, and a report that says nothing confirms nothing.
+        """
+        criteria = self._s.requirements(ctx)[1]
+        if criteria:
+            return criteria
+        with self._s.db.session() as s:
+            row = Requirement(
+                workflow_id=ctx.workflow.id,
+                number=1,
+                kind="functional",
+                title="The request",
+                description=ctx.workflow.request[:2000],
+            )
+            s.add(row)
+            s.flush()
+            s.add(
+                AcceptanceCriterion(
+                    workflow_id=ctx.workflow.id,
+                    requirement_id=row.id,
+                    number=1,
+                    statement="The software does everything that the request asks for, and its tests pass.",
+                )
+            )
+        return self._s.requirements(ctx)[1]
 
     def _take_stage(self, ctx: RunContext) -> None:
         """The scenarios of a user story are its criteria, word for word. The developer agreed to them."""
@@ -755,19 +783,12 @@ class LeadNodes:
             earlier = (
                 "You did not confirm these the last time, and the work went on since:\n" + "\n".join(open_) + "\n\n"
             )
-        if criteria:
-            form = (
-                f"Check every acceptance criterion against what really happens:\n{listed}\n\n"
-                "Record your judgement of each one with the tool judge, as soon as you have checked it: confirmed "
-                "only if you saw it work, and with what you ran and what came out. When all are judged, call finish "
-                "with a short summary."
-            )
-        else:
-            form = (
-                "No acceptance criteria were recorded, so judge by the request: does the software do everything it "
-                "asks for? Call finish with what you ran and saw. If something the request asks for does not work, "
-                'write a line that starts with "Not confirmed:" for each such thing.'
-            )
+        form = (
+            f"Check every acceptance criterion against what really happens:\n{listed}\n\n"
+            "Record your judgement of each one with the tool judge, as soon as you have checked it: confirmed "
+            "only if you saw it work, and with what you ran and what came out. When all are judged, call finish "
+            "with a short summary."
+        )
         with self._s.agents.session(
             VERIFIER, Activity.VERIFY, "Verify the result", ctx.scope(), ctx.cancelled, self._model(ctx, VERIFIER)
         ) as agent:
@@ -779,8 +800,7 @@ class LeadNodes:
                 f"Verify this software. Build it, start it, use it and run its tests yourself. {form}"
             )
             run.append(agent.run_id)
-            extra: Extra = {_JUDGE.name: (_JUDGE, judge)} if criteria else {}
-            agent.summary = self._work(ctx, agent, prompt, None, extra)
+            agent.summary = self._work(ctx, agent, prompt, None, {_JUDGE.name: (_JUDGE, judge)})
             return agent.summary, judged, cited
 
     # Tools

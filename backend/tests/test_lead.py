@@ -48,6 +48,11 @@ def write(path, content):
     return call("write_file", path=path, content=content)
 
 
+def confirms(words):
+    """A verify agent that records its judgement of the one criterion there is, and then reports."""
+    return call("judge", criterion=1, confirmed=True, evidence=words, calls=[]), says(words)
+
+
 @pytest.fixture
 def provider():
     return ScriptedProvider()
@@ -193,7 +198,7 @@ def test_the_lead_hands_out_tasks_that_are_done_at_the_same_time(make, provider)
     )
     provider.script(BACKEND, *[worker("server.txt")] * 2)
     provider.script(FRONTEND, *[worker("page.txt")] * 2)
-    provider.script(VERIFIER, says("Everything the request asks for is there."))
+    provider.script(VERIFIER, *confirms("Everything the request asks for is there."))
     project = c.projects.create("Shop")
     wf = c.workflows.create(project.id, "Build a shop with a server and a page")
     done = wait(c, wf.id)
@@ -246,7 +251,7 @@ def test_the_lead_decides_what_stays_where_two_agents_changed_the_same_lines(mak
     )
     provider.script(BACKEND, write("colour.txt", "red\n"), says("It is red."))
     provider.script(FRONTEND, write("colour.txt", "blue\n"), write("other.txt", "x\n"), says("It is blue."))
-    provider.script(VERIFIER, says("It has a colour."))
+    provider.script(VERIFIER, *confirms("It has a colour."))
     project = c.projects.create("Colours")
     wf = c.workflows.create(project.id, "Give the project a colour in colour.txt")
     done = wait(c, wf.id)
@@ -284,6 +289,24 @@ def test_what_the_verify_agent_does_not_confirm_goes_back_to_the_lead(make, prov
         events = set(s.scalars(select(Event.type).where(Event.workflow_id == wf.id)))
     assert "verification.fixing" in events
     assert rows(c, Evidence, wf.id)[-1].summary == "Verification by the verify agent: VERIFIED"
+
+
+@network
+def test_only_a_recorded_judgement_of_the_verify_agent_makes_work_verified(make, provider):
+    """Without criteria of the lead, the request is the criterion. Words in a report are no judgement: Sonio reads
+    nothing into them, so a report that names a failure cannot come out as verified."""
+    c = make(max_repair_attempts=0)
+    provider.script(LEAD, write("add.bat", ADD), says("Done."))
+    provider.script(VERIFIER, says("The tests cannot run. The rest imports fine."))
+    project = c.projects.create("Sums")
+    wf = c.workflows.create(project.id, "Build something that adds two numbers")
+    done = wait(c, wf.id)
+    assert (done.status, done.verdict) == ("COMPLETED", "NOT_VERIFIED")
+    (criterion,) = rows(c, AcceptanceCriterion, wf.id)
+    assert criterion.statement == "The software does everything that the request asks for, and its tests pass."
+    assert criterion.status == "NOT_VERIFIED" and "did not report" in criterion.evidence
+    asked = prompts(provider, VERIFIER)[0]
+    assert "AC 1: The software does everything that the request asks for" in asked and "judge" in asked
 
 
 @network
@@ -415,6 +438,35 @@ def test_a_stage_that_is_not_confirmed_completely_waits_for_the_developer(make, 
 
 
 @network
+def test_what_an_agent_is_doing_can_be_watched(make, provider):
+    from aep.api.workflows import live
+
+    c, work, seen = make(), {}, []
+
+    def writes(request):
+        request.on_piece("thinking", "It needs a file. ")
+        request.on_piece("text", "I will write ")
+        request.on_piece("text", "add.bat now.")
+        request.on_piece("tool", "write_file")
+        seen.append(live(work["id"], c))  # looked at while the model is still writing
+        return write("add.bat", ADD)
+
+    provider.script(
+        LEAD, call("todo", items=[{"text": "Write add.bat", "state": "in_progress"}]), writes, says("Done.")
+    )
+    provider.script(VERIFIER, *confirms("Fine."))
+    project = c.projects.create("Sums")
+    work["id"] = c.workflows.create(project.id, "Build something that adds two numbers").id
+    assert wait(c, work["id"]).status == "COMPLETED"
+    (now,) = seen[0]
+    assert (now["role"], now["writing"], now["calling"]) == ("lead", True, "write_file")
+    assert now["text"] == "I will write add.bat now." and now["thinking"] == "It needs a file. "
+    assert now["todo"] == [{"text": "Write add.bat", "state": "in_progress"}]
+    assert [(x["tool"], x["ok"]) for x in now["calls"]] == [("todo", True)]
+    assert live(work["id"], c) == []  # nobody is at work any more
+
+
+@network
 def test_a_paused_agent_goes_on_from_where_it_was(make, provider):
     c, work = make(), {}
 
@@ -432,7 +484,7 @@ def test_a_paused_agent_goes_on_from_where_it_was(make, provider):
     asked = len(provider.requests)
 
     provider.script(LEAD, write("c.txt", "c"), says("All three are there."))
-    provider.script(VERIFIER, says("Everything is there."))
+    provider.script(VERIFIER, *confirms("Everything is there."))
     c.workflows.resume(work["id"])
     done = wait(c, work["id"])
     assert (done.status, done.verdict, done.error) == ("COMPLETED", "VERIFIED", None)
@@ -452,7 +504,7 @@ def test_a_paused_agent_goes_on_from_where_it_was(make, provider):
 def test_work_waits_when_its_budget_is_used_up(make, provider):
     c = make()
     provider.script(LEAD, write("a.txt", "a"), says("Done."))
-    provider.script(VERIFIER, says("It is there."))
+    provider.script(VERIFIER, *confirms("It is there."))
     project = c.projects.create("Letters")
     c.projects.update_settings(project.id, {"budget_minutes": 0.001})
     wf = c.workflows.create(project.id, "Write the file a.txt")
@@ -481,7 +533,7 @@ def test_work_waits_when_a_model_keeps_failing(make, provider):
     assert any("scripted-model keeps failing. The model runtime does not answer." in text for text in said)
     assert "Choose Resume to try again" in paused.error  # the developer is told on the page of the project
     provider.script(LEAD, says("Done."))
-    provider.script(VERIFIER, says("It is there."))
+    provider.script(VERIFIER, *confirms("It is there."))
     c.workflows.resume(wf.id)
     assert wait(c, wf.id).verdict == "VERIFIED"
     leads = [r for r in rows(c, AgentRun, wf.id) if r.role == "lead"]
@@ -499,7 +551,7 @@ def test_a_project_gives_its_agents_models_of_its_own_and_can_stay_on_this_compu
         s.flush()
         other_id = other.id
     provider.script(LEAD, write("a.txt", "a"), says("Done."))
-    provider.script(VERIFIER, says("It is there."))
+    provider.script(VERIFIER, *confirms("It is there."))
     project = c.projects.create("Letters")
     c.projects.update_settings(project.id, {"agent_models": {"verifier": other_id}, "local_only": True})
     c.models.cloud = {"scripted": "A provider far away"}  # as if every model here ran somewhere else
