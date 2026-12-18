@@ -1,4 +1,10 @@
-# Architecture decision records
+# History
+
+These documents describe Sonio before the rework of 18 December 2026, when it was a fixed pipeline with its own checks. They are kept as history and no longer describe how Sonio works. The current state is in [PROGRESS.md](../PROGRESS.md), the design in [ARCHITECTURE.md](../ARCHITECTURE.md), and the audit that led to the rework in [AUDIT.md](../AUDIT.md).
+
+Also here: [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) and [ROADMAP.md](ROADMAP.md), the plans of that time.
+
+## Architecture decision records of that time
 
 Status of every record below: **Accepted**, 2026-12-16, and 010 to 012 on 2026-12-17. Supersede a record by adding a new one; do not rewrite history.
 

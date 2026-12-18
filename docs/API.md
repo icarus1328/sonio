@@ -21,7 +21,7 @@ Errors have the form `{"error": {"code": "conflict", "message": "..."}}`. Invali
 | `GET /workflows/{id}` | Everything about one request: criteria, tasks, agents, commands, tests, evidence, findings |
 | `GET /workflows/{id}/diff` | All changes of this request |
 | `POST /workflows/{id}/pause`, `/resume`, `/cancel`, `/accept` | Control. `accept` merges into the main branch and, in an application that is built in stages, starts the next stage |
-| `POST /projects/{id}/stages/continue` | Build the next stage, or again the one whose work failed or was stopped. `GET /projects/{id}` lists `stages` |
+| `POST /projects/{id}/stages/continue` | Build the next stage, or again the one whose work failed or was stopped. With `?again=true` also a stage that is finished but was not merged. `GET /projects/{id}` lists `stages`; a finished stage that waits for your decision has `unconfirmed`, the criteria that were not confirmed. Merge it with `POST /workflows/{id}/accept` |
 | `POST /workflows/{id}/messages` | Tell the agents `{text, task_id}` while they work. `null` is for everybody |
 | `PUT /tasks/{id}/crew` | `{crew: [{agent, model_id}]}` for a task that has not started. Several compete; an empty list leaves it to Sonio |
 | `GET /workflows/{id}/proof` | The proof report, one HTML page. `?download=true` saves it |
@@ -29,7 +29,8 @@ Errors have the form `{"error": {"code": "conflict", "message": "..."}}`. Invali
 | `GET /workflows/{id}/pull-request`, `POST` | What would be published, or why that is not possible; publish it with `{title, body}` |
 | `POST /approvals/{id}` | `{approved, comment}` |
 | `GET /tasks/{id}/history`, `/agent-runs/{id}/tool-calls`, `/test-runs/{id}/results`, `/commands/{id}/output` | Detailed records |
-| `GET /models`, `POST /models/refresh`, `PATCH /models/{id}` | Models and their settings. For a cloud model also its prices in US dollars for a million tokens: `price_input`, `price_output`, `price_cache_read`, `price_cache_write` (null: the list price in `list_price`) |
+| `GET /models`, `POST /models/refresh`, `PATCH /models/{id}` | Models and their settings. For a cloud model also its prices in US dollars for a million tokens: `price_input`, `price_output`, `price_cache_read`, `price_cache_write` (null: the list price in `list_price`). `edit_format` is `replace` or `patch`: whether agents on this model also get `apply_patch` (null: by the name of the model, shown in `edits_with`) |
+| `GET /workflows/{id}/live` | What every agent of this work is doing right now: the answer its model is writing, the tool call that runs, its todo list and its last calls. Empty when nobody is at work |
 | `GET /workflows/{id}/usage` | Every model call of a piece of work with its input, cached input and output tokens, and the cost so far |
 | `POST /models/{id}/check`, `/evaluate`, `/unload` | Try, benchmark, free memory |
 | `PUT /models/roles/{role}` | `{model_id}`. The role `default` applies to all others; `null` removes a choice |

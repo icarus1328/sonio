@@ -16,13 +16,11 @@ from aep.agents.schemas import (
 )
 from aep.config import REPO_ROOT
 from aep.database.models import AgentDefinition
-from aep.domain.states import Verdict
 from aep.git_integration.repository import GitRepository
 from aep.model_runtime.types import ChatResult, Message, ToolInvocation
-from aep.orchestration.verification import criterion_verdict, overall_verdict
 from aep.security.static_scan import scan_python
 from aep.testing.acceptance import inspect_acceptance_tests
-from aep.testing.junit import TestCase, parse_junit
+from aep.testing.junit import parse_junit
 from aep.tools.toolbox import SPECS, Actions, Permissions, Toolbox, ToolResult
 
 
@@ -406,39 +404,6 @@ def test_acceptance_inspection_accepts_real_tests(tmp_path):
 def test_acceptance_inspection_rejects_empty_proof(tmp_path, body, header, problem):
     report = acceptance(tmp_path, body, **({"header": header} if header else {}))
     assert 1 not in report.covered and problem in " ".join(report.problems)
-
-
-def case(name, outcome="passed"):
-    return TestCase(f"t/test_a.py::{name}", outcome, 0, None)
-
-
-def test_criterion_verdicts():
-    cases = [case("test_ac_1_a"), case("test_ac_10_b", "failed"), case("test_ac_2_c", "skipped")]
-    judge = {n: criterion_verdict(n, cases, {1, 2, 10}, "t")[0] for n in (1, 2, 3, 10)}
-    assert judge == {1: "VERIFIED", 2: "NOT_VERIFIED", 3: "NOT_VERIFIED", 10: "FAILED"}
-    assert criterion_verdict(1, cases, set(), "t")[0] is Verdict.NOT_VERIFIED
-    assert criterion_verdict(1, cases, {1}, "other")[0] is Verdict.NOT_VERIFIED
-
-
-V, N, F = Verdict.VERIFIED, Verdict.NOT_VERIFIED, Verdict.FAILED
-
-
-@pytest.mark.parametrize(
-    ("criteria", "build", "tests", "unfinished", "findings", "expected"),
-    [
-        ([V, V], True, True, 0, 0, Verdict.VERIFIED),
-        ([V, V], True, False, 0, 0, Verdict.PARTIALLY_VERIFIED),
-        ([V, V], True, True, 1, 0, Verdict.PARTIALLY_VERIFIED),
-        ([V, V], True, True, 0, 1, Verdict.PARTIALLY_VERIFIED),
-        ([V, N], True, True, 0, 0, Verdict.PARTIALLY_VERIFIED),
-        ([N, N], True, True, 0, 0, Verdict.NOT_VERIFIED),
-        ([], True, True, 0, 0, Verdict.NOT_VERIFIED),
-        ([V, F], True, True, 0, 0, Verdict.FAILED),
-        ([V, V], False, True, 0, 0, Verdict.FAILED),
-    ],
-)
-def test_overall_verdict(criteria, build, tests, unfinished, findings, expected):
-    assert overall_verdict(criteria, build, tests, unfinished, findings) is expected
 
 
 def test_junit_parsing_never_turns_a_missing_report_into_success():

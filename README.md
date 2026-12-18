@@ -11,7 +11,7 @@ Sonio is a coding agent platform that turns a software request into tested code,
 - Works on new projects and on copies of your existing Git repositories.
 - Shows which open models run on your PC, and downloads or deletes them for you.
 
-This is an early version (0.1). Results depend on the model: a larger one copes with more languages. See [what works and what does not](docs/IMPLEMENTATION_STATUS.md).
+This is an early version (0.1). Results depend on the model: a larger one copes with more languages. See [what works and what does not](docs/PROGRESS.md).
 
 ## What you need
 
@@ -104,7 +104,7 @@ With local models, your requests and code stay on your PC. With a cloud model, t
 
 ## More
 
-[Troubleshooting](docs/TROUBLESHOOTING.md), [model setup](docs/MODEL_SETUP.md), [architecture](docs/ARCHITECTURE.md), [API](docs/API.md), [dependencies](docs/DEPENDENCIES.md), [roadmap](docs/ROADMAP.md)
+[Troubleshooting](docs/TROUBLESHOOTING.md), [model setup](docs/MODEL_SETUP.md), [architecture](docs/ARCHITECTURE.md), [API](docs/API.md), [dependencies](docs/DEPENDENCIES.md), [progress](docs/PROGRESS.md)
 
 For development, start with `scripts\start.ps1 -Dev` and test with `scripts\test.ps1`. Add `-Live` for tests with a local model and `-E2E` for browser tests.
 

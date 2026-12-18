@@ -27,7 +27,6 @@ from aep.model_runtime.prices import Usage, cost_of, priced
 from aep.observability.events import EventLog
 from aep.orchestration.context import RunContext, languages_of, render_specification
 from aep.orchestration.tasks import TaskService
-from aep.orchestration.verification import Verifier
 from aep.project_management.live import LiveRuns
 from aep.project_management.projects import ProjectService
 from aep.testing.toolchains import DATABASE, Stack
@@ -55,7 +54,6 @@ class Services:
     broker: ExecutionBroker
     agents: AgentRunner
     tasks: TaskService
-    verifier: Verifier
     live: LiveRuns
     logs_dir: Path
     max_repair_attempts: int

@@ -28,6 +28,7 @@ check passes. The first alone is what Sonio says about itself; the other two are
 | `add-feature` | A new command and a changed one, across a command line, a store and a report. |
 | `fix-from-stack-trace` | A crash that users reported, given as a stack trace, with a test to add. |
 | `add-route` | One more route in a small web service, with a test. |
+| `split-across-helpers` | Three independent converters, with a request that asks the lead to hand each one to a helper and merge their work. |
 
 The first three are the acceptance tasks of Phase 1. The build brief asks for 20 to 30 tasks and a comparison with
 Claude Code on the same tasks; both are still to do.

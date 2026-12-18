@@ -1,6 +1,6 @@
 # Architecture
 
-One backend process, one frontend, one database, and a local model runtime. The reasons are in the [decision records](adr/README.md).
+One backend process, one frontend, one database, and a local model runtime. The decision records of the first version are kept in [history](history/README.md).
 
 ```
 Browser (Next.js, port 3400)
@@ -46,7 +46,7 @@ Eleven roles are defined in `agents/roles.py` and stored, with versions, in the 
 
 **No size limits and no step counts.** No list that a model writes has a limit, and nothing counts the steps of an agent. What ends work that goes wrong is the budget of the developer: the project settings `budget_usd` and `budget_minutes` hold for one piece of work, and when one is used up the work pauses and says so (`LeadNodes._may_go_on`). Prices are in `model_runtime/prices.py`. An agent that repeats the same call five times without a different result is stopped.
 
-**Tools of an agent** (`tools/`): `read_file` with line numbers and ranges, `find_files`, `search` with regular expressions, `write_file`, `replace_in_file` (the old text must occur exactly once), `delete_file`, `run_command` in cmd or PowerShell with a shell that remembers its folder and variables (`tools/shell.py`), `start_process`, `read_process` and `stop_process` for programs that keep running, `todo`, `web_fetch`, `run_script`, and `finish`. The lead also has `hand_out_tasks` and `set_criteria`, the verify agent `judge`.
+**Tools of an agent** (`tools/`): `read_file` with line numbers and ranges, `find_files`, `search` with regular expressions, `write_file`, `replace_in_file` (the old text must occur exactly once), `delete_file`, `run_command` in cmd or PowerShell with a shell that remembers its folder and variables (`tools/shell.py`), `start_process`, `read_process` and `stop_process` for programs that keep running, `todo`, `web_fetch`, `run_script`, and `finish`. Models that were trained on OpenAI's patch format, such as gpt-oss, also get `apply_patch` (`tools/patch.py`); which models is set for each model and otherwise follows its name. The lead also has `hand_out_tasks`, `merge_task` and, outside stages, `set_criteria`. The verify agent has `judge`: it names the calls behind each judgement, and Sonio stores what it recorded for them with the criterion (`cited`). The verdict is only ever what the verify agent recorded; where the lead set no criteria, the request is the one criterion.
 
 **Conversations are kept.** After every model call and every tool result the conversation of an agent is stored with its run (`agent_runs.conversation`). If the work is paused, runs out of budget, or Sonio stops, the same agent goes on from there, carries out the tool calls it had asked for, and is told that its programs and its shell's state are gone. Tasks that the lead had handed out are found again by the content of that call: finished ones return their report, the others go on.
 
@@ -62,11 +62,11 @@ Projects made by earlier versions with built-in Python, JavaScript or TypeScript
 
 Project code never runs in the project folder. For every command, the broker copies the project without Git repository, environment and links to `runs\`, runs the command there, takes back the test report, and deletes the copy. The project folder is not writable for that code. Copying costs time: about 20 seconds for a project with 20,000 files.
 
-Projects in other languages have a lasting copy in `sandboxes\` (`execution/sandbox.py`), because package managers and compilers need what they downloaded and built. Before each command it is made equal to the project, except for files that Git ignores. New and changed files of an agent's command are then taken over into the project, as plain files. The final verification uses a new copy and only the downloads from there. The sandbox is deleted with the project and after a merge.
+Projects in other languages have a lasting copy in `sandboxes\` (`execution/sandbox.py`), because package managers and compilers need what they downloaded and built. Before each command it is made equal to the project, except for files that Git ignores and for what programs of the same agent wrote there since its last command, such as the data file of a server that it started: only files that changed in the project are copied again. Another agent starts from the project. Files that hold credentials, such as `.env`, are never copied. New and changed files of an agent's command are then taken over into the project, as plain files. The final verification uses a new copy and only the downloads from there. The sandbox is deleted with the project and after a merge.
 
 The play button uses the same isolation (`project_management/live.py`), with these differences: the copy stays until the window is closed, the program gets input, and it may use the internet. Several programs can run together in one copy. Servers and pages in different folders are started together and reach each other by the ports in their code. `testing/launch.py` finds what can be started. While programs run, other commands of the same project wait. Other projects go on.
 
-Everything runs in a Windows container (AppContainer) that belongs to the project ([decision 010](adr/010-container-per-project.md)):
+Everything runs in a Windows container (AppContainer) that belongs to the project ([decision 010](history/010-container-per-project.md)):
 
 | File in `execution/` | Task |
 |---|---|

@@ -5,7 +5,7 @@ What an agent reads becomes part of what its model is sent. With a model in the 
 
 import os
 
-from test_tools import box, commit, platform_broker, shell_of, ws  # noqa: F401, F811
+from test_tools import box, commit, platform_broker, shell_of, ws  # noqa: F401
 
 from aep.config import REPO_ROOT
 

@@ -25,7 +25,6 @@ from aep.observability.events import EventLog
 from aep.orchestration.runner import WorkflowRunner
 from aep.orchestration.services import Services
 from aep.orchestration.tasks import TaskService
-from aep.orchestration.verification import Verifier
 from aep.project_management.live import LiveRuns
 from aep.project_management.projects import ProjectService
 from aep.project_management.pull_requests import PullRequests
@@ -69,7 +68,6 @@ class Container:
             broker=self.broker,
             agents=self.agents,
             tasks=TaskService(self.events),
-            verifier=Verifier(self.db, self.broker),
             live=self.live,
             logs_dir=s.logs_dir,
             max_repair_attempts=s.max_repair_attempts,

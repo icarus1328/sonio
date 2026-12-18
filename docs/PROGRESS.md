@@ -2,6 +2,73 @@
 
 What was done, how it was tested, what failed, what is next. Newest session first.
 
+## 19 December 2026, later: Phase 1, fourth session
+
+Your decisions at the start: gpt-oss:20b is the default for all agents, qwen3-vl:8b for anything that needs images, qwen3.8:27b is no default. Everything in this session ran on local models.
+
+### Done
+
+| Item | State |
+|---|---|
+| Defaults | gpt-oss:20b is the default and no role or project points to another model. Images are read by the installed vision model that fits the GPU (qwen3-vl:8b-instruct). The "better model" hint on the Models page now only names a model that fits the GPU, so it no longer suggests qwen3.8:27b |
+| Data loss when the sandbox copy is synced | **Fixed**, with a test in which a server writes a data file between two commands |
+| Partly verified stages | **Never merged by themselves any more.** The build waits, shows what was not confirmed, and you choose: merge as it is, or build the stage again |
+| Evidence for judgements | **Done.** `judge` takes the commands behind a judgement; both reports print them with the output that Sonio recorded, or say "no evidence". The verdict stays the verify agent's |
+| Tools for gpt-oss | `apply_patch` in OpenAI's patch format, offered by model. `read_file` takes a range such as 120-200. `set_criteria` is not offered in stages. `dir` works in the sandbox. Bash from Git for Windows cannot run there, see below |
+| A real run with helpers | **Done on the third attempt**: three helpers at the same time, three merges, four criteria, every judgement with evidence, my own check passed. The first two attempts each showed a defect of Sonio, both fixed |
+| Item 2, live view | **Done**: what every agent is doing right now, seen in the browser during the helper run |
+| Secrets | **A leak found and closed**: `.env` and key files of a project were copied into the sandbox, where an agent could print them. New test that an agent cannot read or print secrets |
+| Access violation lines in the tests | **Cause found**, see below. Harmless |
+| Item 8, leftover code | **Partly**: the old checker, three unreachable modules and their tests are gone (about 800 lines), old documents are in `docs/history/`. The larger part is still there, see "Not done" |
+
+**Data loss.** Before every command Sonio made the sandbox copy equal to the project. A file that a running server had written there, such as its data file, was put back to the project's version, and a restart of the server lost it as well. Now Sonio remembers, for the shell of one agent, what each file looked like in the project and in the copy after the last command. A file that changed only in the copy is left alone. A file that changed in the project is copied again, so the agent's own edits still win. The next agent starts from the project again. For an agent that may write, such data reaches the project after its next command, as before.
+
+**Partly verified stages.** The old rule merged a partly verified stage of a new project and went on. Now only a stage in which everything was confirmed is merged automatically. For any other stage the page shows the criteria that were not confirmed, with what the verify agent said, and two buttons.
+
+**Evidence.** The verify agent names the commands, addresses or files that it gave to its tools. Sonio looks them up among the calls it recorded for that agent and stores the input and the recorded output with the criterion. A command that it never ran is not shown, and the agent is told so and can call `judge` again. A judgement without any evidence keeps its verdict and is printed with "no evidence".
+
+**Verdict without criteria.** Found by the second helper run: when the lead recorded no criteria, Sonio read the verdict out of the words of the report, and "the tests cannot run" came out as verified. Now the request itself is the one criterion in that case, and only a recorded judgement of the verify agent confirms it. Sonio reads nothing into a report any more.
+
+**Why the lead did not hand out work before.** Found by the first helper run. Ollama shows gpt-oss a list of objects only as "any[]", so the model did not know what a task looks like and wrote everything itself. Tool descriptions now say in words what the items of a list look like. With that, the lead handed out three tasks in both later runs.
+
+**Bash in the sandbox.** Bash and the other Unix tools of Git for Windows (ls, cat, grep, sed) cannot start inside the sandbox: they end at once with exit code 0xC0000142 and print nothing. Their runtime needs shared objects that Windows does not give to a program in a container. Changing that would mean weakening the sandbox, so I did not. Instead: when such a program fails this way, or a command is not known, the agent is told to use PowerShell, where ls, cat, rm, cp and mv exist. A real alternative is a single native program that brings a Unix shell (busybox for Windows, about 700 KB). It would have to be downloaded, which needs your yes.
+
+**`dir`.** In the command prompt `dir` asks Windows for the name of the drive, which a program in a container may not read. Sonio now lists the folder with PowerShell when an agent writes `dir`, with /b, /s and /a.
+
+### The helper runs (gpt-oss:20b, task `split-across-helpers`)
+
+Three independent converters for a unit kit, with a request that asks the lead to hand each one to a helper. I ran the project's tests and the hidden check on every result myself.
+
+| Run | Helpers | Verify agent | My check | Time | What it showed |
+|---|---|---|---|---|---|
+| 1 | none | verified | passed | 116 s | The lead did not know the shape of a task and wrote everything itself. It wrote a file `criteria.py` instead of calling `set_criteria` |
+| 2 | 3, all merged | verified | **failed** | 272 s | The lead then moved the tests into a folder that hides the package, and was stopped after repeating itself. The verify agent reported that the tests cannot run, and Sonio's own rule still made it "verified" |
+| 3 | 3, all merged | verified, 4 criteria, all with evidence | passed | 111 s | Everything worked together. 15 tests pass, the command line gives the right values |
+
+In run 3 the lead called `merge_task` once with a wrong value, was told the allowed ones, and then merged all three. `apply_patch` was used in every run and accepted nearly every time.
+
+### Access violation lines in the tests
+
+They come from Windows itself, inside the call that starts a program in a container (`CreateProcessW` with an AppContainer). Measured in a small script: exactly two such lines for every start in a container, in any thread, with or without network, with a small or a large environment; none for an ordinary start. Windows handles them itself and the program starts normally. They show only because pytest turns on Python's fault handler, which prints every access violation, also handled ones. Sonio itself does not turn it on. Running the tests with `-p no:faulthandler` hides them.
+
+### Tests
+
+- Backend, full suite: **496 passed** after the first five items, and **472 passed** on the final code. The number is lower only because the tests of the removed code went with it (the command translation and the old verdict rules); nothing failed in either run. Ruff and mypy are clean.
+- Interface: types clean, 34 component tests passed. Seen in the browser: the live view during a helper run, and the new setting of a model. The decision buttons of a waiting stage have a component test but were not seen in the browser, because no build was waiting. The browser tests (Playwright) are still the old ones and were not run.
+
+### Not done
+
+- **Most of the leftover code.** Still there: the plans of the old pipeline in `agents/schemas.py`, the built-in languages (`testing/python_toolchain.py`, `node_toolchain.py` and what belongs to them, about 1,500 lines), `model_evaluation/` with its page, the unused tables, and their tests. They hang together and the play button of earlier projects uses a part, so this needs a session of its own. No migration for the unused tables yet.
+- **A browser for the verify agent**, and reading screenshots with qwen3-vl:8b.
+- The web app (task board) was not built again after the fixes.
+
+### Next
+
+1. Build the task board again on gpt-oss:20b and check the app and the evidence myself, now that data files survive and partly verified stages wait.
+2. The rest of the leftover code, with the migration.
+3. Item 6 is done as far as `apply_patch`; measure whether gpt-oss does better with it than without.
+4. More evaluation tasks, towards 20 to 30.
+
 ## 19 December 2026: Phase 1, third session
 
 Decisions from you during the session: **no Anthropic API any more** (the credit is used up), local models through Ollama only, no run on any cloud model unless you say so (DeepSeek included), and the web app run on local models without a time cap.
