@@ -44,7 +44,13 @@ Eleven roles are defined in `agents/roles.py` and stored, with versions, in the 
 
 **Messages.** What the developer says during the work is stored. An agent at work reads it before its next step (`orchestration/dialogue.py`).
 
-**No size limits.** No list that a model writes has a limit. What bounds one piece of work is how much a model can do in one run, which is why applications are built in stages. An agent takes at most `AEP_AGENT_MAX_STEPS` steps for a task, and the lead four times as many.
+**No size limits and no step counts.** No list that a model writes has a limit, and nothing counts the steps of an agent. What ends work that goes wrong is the budget of the developer: the project settings `budget_usd` and `budget_minutes` hold for one piece of work, and when one is used up the work pauses and says so (`LeadNodes._may_go_on`). Prices are in `model_runtime/prices.py`. An agent that repeats the same call five times without a different result is stopped.
+
+**Tools of an agent** (`tools/`): `read_file` with line numbers and ranges, `find_files`, `search` with regular expressions, `write_file`, `replace_in_file` (the old text must occur exactly once), `delete_file`, `run_command` in cmd or PowerShell with a shell that remembers its folder and variables (`tools/shell.py`), `start_process`, `read_process` and `stop_process` for programs that keep running, `todo`, `web_fetch`, `run_script`, and `finish`. The lead also has `hand_out_tasks` and `set_criteria`, the verify agent `judge`.
+
+**Conversations are kept.** After every model call and every tool result the conversation of an agent is stored with its run (`agent_runs.conversation`). If the work is paused, runs out of budget, or Sonio stops, the same agent goes on from there, carries out the tool calls it had asked for, and is told that its programs and its shell's state are gone. Tasks that the lead had handed out are found again by the content of that call: finished ones return their report, the others go on.
+
+**Git for agents.** The copy of a project in which commands run has a repository of its own (`Sandbox.repository`). It reads the history of the project but cannot change it, so `git status`, `diff`, `log` and `commit` work. When an agent commits there, the platform makes the same commit in the project with the agent's message. The repository of the project itself is never given to code in a container, and the platform never runs Git in the copy's repository: the settings and hooks of a repository decide which programs Git starts.
 
 ## Technology
 

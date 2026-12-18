@@ -37,7 +37,7 @@ _INSTANCE_LOCK = 0x4145_5001  # arbitrary constant naming the PostgreSQL advisor
 
 
 class _Paused(Exception):
-    pass
+    pauses = True  # agents go on from where they were
 
 
 class WorkflowRunner:

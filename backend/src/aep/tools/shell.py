@@ -17,6 +17,7 @@ from pathlib import Path
 from aep.domain.errors import AepError, OperationCancelled, PolicyViolationError
 from aep.execution.broker import ExecutionBroker
 from aep.execution.policy import check_line
+from aep.git_integration.repository import GitRepository
 from aep.observability.events import Scope
 from aep.tools.toolbox import ToolResult
 
@@ -107,6 +108,7 @@ class AgentShell:
             in_turn=self._turn is not None,
         )
         self._remember(place, root)
+        self._adopt_commit()
         output = result.output(_OUTPUT).strip() or "(no output)"
         where = f"\n(now in the folder {self._folder})" if self._folder else ""
         if result.ok:
@@ -119,6 +121,17 @@ class AgentShell:
         else:
             end = f"exit code {result.exit_code}"
         return ToolResult(False, f"{output}\n({end}){where}")
+
+    def _adopt_commit(self) -> None:
+        """If the agent made a commit in its copy, make the same one in the project, with its message.
+
+        The files are in the project already. The commit of the copy itself is not taken over: nothing that code in a
+        container did to a repository is trusted.
+        """
+        if self._keep is None:
+            return
+        if message := self._broker.sandbox(self._workspace).agent_commit():
+            GitRepository(self._workspace).commit_all(message)
 
     def _place(self) -> Path:
         place = self._broker.sandbox(self._workspace).home / "sonio" / self._key
@@ -205,7 +218,10 @@ class AgentShell:
                 target=self._serve, args=(process, f'call "{outer}"'), daemon=True, name=f"process-{name}"
             )
             process.thread.start()
-        time.sleep(2)  # what it prints first, or that it ended at once
+        end = time.monotonic() + 15  # until it prints something or ends, and a moment more for the rest
+        while time.monotonic() < end and process.ended is None and not log.stat().st_size:
+            time.sleep(0.2)
+        time.sleep(1)
         return self.read(name, started=True)
 
     def _serve(self, process: _Process, line: str) -> None:

@@ -89,7 +89,8 @@ def test_a_lead_does_small_work_alone_and_the_verify_agent_decides(make, provide
     c = make()
     provider.script(
         LEAD,
-        call("set_criteria", criteria=["add 2 3 prints 5"]),
+        call("set_criteria", criteria="add 2 3 prints 5"),  # refused: one text is not a list of criteria
+        call("set_criteria", criteria='["add 2 3 prints 5"]'),  # a list as text, as some models send it
         write("add.bat", ADD),
         call("run_command", command="add.bat 2 3"),
         says("Done: add.bat adds two numbers."),
@@ -283,3 +284,56 @@ def test_an_application_is_built_story_by_story(make, provider):
     assert [x.statement for x in rows(c, AcceptanceCriterion, second)] == split_into_stages(DOCUMENT)[1].criteria
     later = prompts(provider, LEAD)[1]
     assert "this is stage 2" in later and "### 1. Subtract numbers (P2)" in later and "add.bat" in later
+
+
+@network
+def test_a_paused_agent_goes_on_from_where_it_was(make, provider):
+    c, work = make(), {}
+
+    def pause_then_write(request):
+        c.workflows.pause(work["id"])  # takes effect before the next call of the model
+        return write("b.txt", "b")
+
+    provider.script(LEAD, write("a.txt", "a"), pause_then_write)
+    project = c.projects.create("Letters")
+    work["id"] = c.workflows.create(project.id, "Write the files a.txt, b.txt and c.txt").id
+    paused = wait(c, work["id"], "PAUSED", "FAILED", "COMPLETED")
+    assert paused.status == "PAUSED"
+    run = rows(c, AgentRun, work["id"])[0]
+    assert run.status == "INTERRUPTED" and [m["role"] for m in run.conversation][:3] == ["system", "user", "assistant"]
+    asked = len(provider.requests)
+
+    provider.script(LEAD, write("c.txt", "c"), says("All three are there."))
+    provider.script(VERIFIER, says("Everything is there."))
+    c.workflows.resume(work["id"])
+    done = wait(c, work["id"])
+    assert (done.status, done.verdict, done.error) == ("COMPLETED", "VERIFIED", None)
+    leads = [r for r in rows(c, AgentRun, work["id"]) if r.role == "lead"]
+    assert len(leads) == 1 and leads[0].id == run.id and leads[0].status == "FINISHED"  # the same run went on
+    later = provider.requests[asked].messages  # the list grows while the agent works on
+    note = next(n for n, m in enumerate(later) if "Your work was interrupted and goes on now" in m.content)
+    assert [m.tool_name for m in later[:note] if m.role == "tool"] == [
+        "write_file",
+        "write_file",
+    ]  # it knows what it did
+    files = GitRepository(c.projects.workspace(project)).tracked_files()
+    assert {"a.txt", "b.txt", "c.txt"} <= set(files)
+
+
+@network
+def test_work_waits_when_its_budget_is_used_up(make, provider):
+    c = make()
+    provider.script(LEAD, write("a.txt", "a"), says("Done."))
+    provider.script(VERIFIER, says("It is there."))
+    project = c.projects.create("Letters")
+    c.projects.update_settings(project.id, {"budget_minutes": 0.001})
+    wf = c.workflows.create(project.id, "Write the file a.txt")
+    paused = wait(c, wf.id, "PAUSED", "FAILED", "COMPLETED")
+    assert paused.status == "PAUSED"
+    with c.db.session() as s:
+        said = list(s.scalars(select(Event.message).where(Event.workflow_id == wf.id)))
+    assert any("minutes for this work are used up" in text for text in said)
+    c.projects.update_settings(project.id, {"budget_minutes": 0})  # the developer lifts the limit
+    c.workflows.resume(wf.id)
+    assert wait(c, wf.id).verdict == "VERIFIED"
+    assert len([r for r in rows(c, AgentRun, wf.id) if r.role == "lead"]) == 1

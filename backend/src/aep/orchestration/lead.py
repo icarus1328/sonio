@@ -9,6 +9,7 @@ The platform chooses no technology, runs no test of its own and judges nothing. 
 that is closed off from the computer, and keeps the record of what they did.
 """
 
+import hashlib
 import json
 import re
 import threading
@@ -47,7 +48,7 @@ from aep.orchestration.places import Places
 from aep.orchestration.report import render_report
 from aep.orchestration.services import Services, State, spent
 from aep.testing.any_toolchain import MANIFEST
-from aep.tools.extras import agent_tools
+from aep.tools.extras import agent_tools, as_list
 from aep.tools.shell import AgentShell
 from aep.tools.toolbox import Actions, Extra, Permissions, Toolbox, ToolResult
 
@@ -322,7 +323,10 @@ class LeadNodes:
         )
 
     def _set_criteria(self, ctx: RunContext, given: dict[str, Any]) -> ToolResult:
-        criteria = [str(c).strip() for c in given.get("criteria") or [] if str(c).strip()]
+        listed = as_list(given.get("criteria"))
+        if listed is None:
+            return ToolResult(False, "Give the criteria as a list of texts, one for each criterion.")
+        criteria = [str(c).strip() for c in listed if str(c).strip()]
         if not criteria:
             return ToolResult(False, "Give at least one criterion.")
         if self._s.stage(ctx):
@@ -382,13 +386,8 @@ class LeadNodes:
     # Agents that get a task
 
     def _hand_out(self, ctx: RunContext, given: dict[str, Any]) -> ToolResult:
-        wanted = given.get("tasks")
-        if isinstance(wanted, str):  # some models send the list as text
-            try:
-                wanted = json.loads(wanted)
-            except ValueError:
-                wanted = None
-        if not isinstance(wanted, list) or not wanted:
+        wanted = as_list(given.get("tasks"))  # some models send the list as text
+        if not wanted:
             return ToolResult(False, "Give a list of tasks, each with title, agent and instructions.")
         known = {d.role for d in self._s.agents.registry.definitions() if (d.base_role or d.role) in HELPERS}
         for task in wanted:
@@ -400,41 +399,54 @@ class LeadNodes:
                 return ToolResult(
                     False, f"There is no agent '{task['agent']}'. Choose from: {', '.join(sorted(known))}."
                 )
-        ctx.repo.commit_all("Work of the lead before handing out tasks")
+        # The same call again means that it was interrupted: the tasks are there, and some may be done.
+        batch = hashlib.sha256(json.dumps(wanted, sort_keys=True, default=str).encode()).hexdigest()[:16]
         with self._s.db.session() as s:
-            last = s.scalar(select(func.max(Task.number)).where(Task.workflow_id == ctx.workflow.id)) or 0
-            rows = [
-                Task(
-                    workflow_id=ctx.workflow.id,
-                    number=last + n,
-                    kind="implementation",
-                    title=task["title"].strip()[:200],
-                    description=task["instructions"].strip(),
-                    role=task["agent"],
-                )
-                for n, task in enumerate(wanted, 1)
-            ]
-            s.add_all(rows)
-            s.flush()
-            for row in rows:
-                self._s.tasks.transition(s, row, S.PLANNED, "lead")
-                self._s.tasks.transition(s, row, S.READY, "lead")
+            query = select(Task).where(Task.workflow_id == ctx.workflow.id, Task.batch == batch).order_by(Task.number)
+            rows = list(s.scalars(query))
+            if not rows or all(row.state in (S.COMPLETED, S.FAILED, S.CANCELLED) for row in rows):
+                ctx.repo.commit_all("Work of the lead before handing out tasks")
+                last = s.scalar(select(func.max(Task.number)).where(Task.workflow_id == ctx.workflow.id)) or 0
+                rows = [
+                    Task(
+                        workflow_id=ctx.workflow.id,
+                        number=last + n,
+                        kind="implementation",
+                        title=task["title"].strip()[:200],
+                        description=task["instructions"].strip(),
+                        role=task["agent"],
+                        batch=batch,
+                    )
+                    for n, task in enumerate(wanted, 1)
+                ]
+                s.add_all(rows)
+                s.flush()
+                for row in rows:
+                    self._s.tasks.transition(s, row, S.PLANNED, "lead")
+                    self._s.tasks.transition(s, row, S.READY, "lead")
             ids = [row.id for row in rows]
+            done = {row.id: row.evidence_id for row in rows if row.state == S.COMPLETED}
+            reports = {task_id: s.get_one(Evidence, evidence).summary for task_id, evidence in done.items() if evidence}
         agents = max(self._s.parallel(ctx), 1)
         places = Places(self._s.broker, ctx.workspace, len(ids))
-        places.resume([])
+        places.resume([task_id for task_id in ids if task_id not in reports])
         with ThreadPoolExecutor(agents, thread_name_prefix="agent") as pool:
-            runs = [pool.submit(self._task, ctx, task_id, places) for task_id in ids]
+            runs = [
+                pool.submit((lambda text: lambda: text)(reports[task_id]))
+                if task_id in reports
+                else pool.submit(self._task, ctx, task_id, places)
+                for task_id in ids
+            ]
         if ctx.cancelled():
             raise OperationCancelled("Stopped.")
-        reports = []
+        told = []
         for task, run in zip(wanted, runs, strict=True):
             error = run.exception()
             if error is not None and not isinstance(error, AepError):
                 raise error
             text = f"Could not be done: {error.message}" if error else run.result()
-            reports.append(f"## {task['title']} ({task['agent']})\n{text}")
-        return ToolResult(True, "\n\n".join(reports)[:30_000])
+            told.append(f"## {task['title']} ({task['agent']})\n{text}")
+        return ToolResult(True, "\n\n".join(told)[:30_000])
 
     def _task(self, ctx: RunContext, task_id: str, places: Places) -> str:
         with self._changing(ctx):
@@ -455,7 +467,7 @@ class LeadNodes:
                     "what you could not do."
                 )
                 report = agent.summary = self._work(own, agent, prompt, task.id)
-            return f"{report}\n{self._merge(own, task)}".strip()
+            return self._merge(own, task, report)
         except AepError as exc:
             if not isinstance(exc, OperationCancelled):
                 with self._s.db.session() as s:
@@ -467,8 +479,10 @@ class LeadNodes:
             if not ctx.cancelled():
                 places.close(task_id)
 
-    def _merge(self, own: RunContext, task: Task) -> str:
-        """Bring the work of one agent into the project. Where two changed the same lines, the earlier one stays."""
+    def _merge(self, own: RunContext, task: Task, report: str) -> str:
+        """Bring the work of one agent into the project. Where two changed the same lines, the earlier one stays.
+
+        Returns what the lead is told: the report of the agent, and what happened to its work."""
         project = GitRepository(own.home or own.workspace)
         with self._changing(own):
             own.repo.commit_all(f"{task.title}\n\nTask {task.number} by {task.role}")
@@ -478,7 +492,13 @@ class LeadNodes:
             project.fast_forward(commit)
             with self._s.db.session() as s:
                 row = s.get_one(Task, task.id)
-                summary = "The agent reports that the task is done."
+                note = ""
+                if clashes:
+                    note = (
+                        f"\nTwo agents changed {', '.join(clashes)}. The version of the one that finished first "
+                        "stays. What this agent wrote there is lost: check these files."
+                    )
+                summary = f"{report}{note}".strip()[:8000] or "The agent reports that the task is done."
                 evidence = Evidence(
                     workflow_id=own.workflow.id,
                     task_id=task.id,
@@ -502,12 +522,11 @@ class LeadNodes:
                         )
                     )
                 self._s.tasks.transition(s, row, S.REVIEW_REQUIRED, task.role)
-                self._s.tasks.transition(s, row, S.COMPLETED, "lead", summary, evidence=evidence.id)
-        if not clashes:
-            return ""
-        message = f"Two agents changed {', '.join(clashes)}. The version of the one that finished first stays"
-        self._s.events.emit("task.clash", message[:500], own.scope(task.id), level="warning")
-        return f"{message}. What this agent wrote there is lost: check these files."
+                self._s.tasks.transition(s, row, S.COMPLETED, "lead", summary[:1000], evidence=evidence.id)
+        if clashes:
+            message = f"Two agents changed {', '.join(clashes)}. The version of the one that finished first stays"
+            self._s.events.emit("task.clash", message[:500], own.scope(task.id), level="warning")
+        return summary
 
     @contextmanager
     def _changing(self, ctx: RunContext) -> Iterator[None]:
@@ -607,15 +626,17 @@ class LeadNodes:
         tools = {**agent_tools(shell, save_todo, "run_command" in agent.definition.tools), **(extra or {})}
         toolbox = Toolbox(ctx.workspace, permissions, actions, tools)
         try:
-            return agent.work(prompt, toolbox, before_call=lambda: self._check_budget(ctx))
+            return agent.work(prompt, toolbox, before_call=lambda: self._may_go_on(ctx))
         except (AgentStalledError, DegenerateOutputError) as exc:
             self._s.events.emit("agent.stalled", exc.message, agent.scope, level="warning")
             return f"Stopped early: {exc.message}"
         finally:
             shell.close()  # a server that it started must not outlive it
 
-    def _check_budget(self, ctx: RunContext) -> None:
-        """Stop before the next model call if the developer's budget for this piece of work is used up."""
+    def _may_go_on(self, ctx: RunContext) -> None:
+        """Stop before the next model call if the developer paused the work or its budget is used up. Every agent
+        keeps its conversation, so it goes on from here."""
+        self._s.may_continue(ctx.workflow.id)
         settings = self._s.projects.get(ctx.project.id).settings  # read anew: the developer may have raised it
         money, minutes = settings.get("budget_usd"), settings.get("budget_minutes")
         if not money and not minutes:

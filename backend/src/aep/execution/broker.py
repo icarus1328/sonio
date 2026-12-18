@@ -417,6 +417,8 @@ class ExecutionBroker:
             place: RunFolder | Sandbox
             if sandbox and not fresh:
                 sandbox.update(workspace, cancelled)
+                if history := sandbox.repository(workspace):  # agents use git there, and it reads the history
+                    self._isolation.share(history, _owner(workspace))
                 place = sandbox
             else:
                 place = self.copy(workspace, cancelled)
@@ -522,6 +524,14 @@ class ExecutionBroker:
             env.setdefault("JAVA_HOME", str(java))
         env.update(
             SONIO_TOOLS=str(home / "tools"),
+            # The copy of a project has a repository of its own, see Sandbox.repository.
+            GIT_AUTHOR_NAME="Sonio agent",
+            GIT_AUTHOR_EMAIL="agent@sonio.invalid",
+            GIT_COMMITTER_NAME="Sonio agent",
+            GIT_COMMITTER_EMAIL="agent@sonio.invalid",
+            GIT_CONFIG_COUNT="1",
+            GIT_CONFIG_KEY_0="safe.directory",
+            GIT_CONFIG_VALUE_0="*",
             # These ask Windows for the profile instead of looking at USERPROFILE, and may not write there.
             DOTNET_CLI_HOME=str(home),
             NUGET_PACKAGES=str(home / ".nuget" / "packages"),

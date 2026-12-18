@@ -76,6 +76,7 @@ class BudgetUsedUp(AepError):
 
     code = "budget_used_up"
     http_status = 409
+    pauses = True  # the agent goes on from where it was
 
 
 class ApprovalRequired(Exception):

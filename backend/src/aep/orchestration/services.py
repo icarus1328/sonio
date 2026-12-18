@@ -214,7 +214,7 @@ def spent(db: Database, registry: Any, workflow_id: str) -> dict[str, Any]:
     )
     minutes = (ended - started).total_seconds() / 60 if started and ended else 0.0
     tokens = sum(r.prompt_tokens + r.completion_tokens for r in runs)
-    return {"usd": round(usd, 4), "minutes": round(minutes, 1), "tokens": tokens, "unpriced": unknown}
+    return {"usd": round(usd, 4), "minutes": round(minutes, 4), "tokens": tokens, "unpriced": unknown}
 
 
 def known_failures(services: Services, workflow_id: str) -> frozenset[str]:

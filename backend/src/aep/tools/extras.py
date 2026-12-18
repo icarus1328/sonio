@@ -1,6 +1,8 @@
 """Tools that every agent has besides the files of the project: its shell, its programs, a todo list and the web."""
 
+import ast
 import ipaddress
+import json
 import re
 import socket
 from collections.abc import Callable
@@ -128,6 +130,21 @@ def fetch(url: str, client: httpx.Client | None = None, public: Callable[[str], 
             own.close()
 
 
+def as_list(value: object) -> list[Any] | None:
+    """A list, also when a model sent it as text: as JSON, or as Python writes a list."""
+    if isinstance(value, list):
+        return value
+    if isinstance(value, str) and value.strip().startswith("["):
+        for read in (json.loads, ast.literal_eval):
+            try:
+                found = read(value)
+            except (ValueError, SyntaxError):
+                continue
+            if isinstance(found, list):
+                return found
+    return None
+
+
 def _text(given: dict[str, Any], name: str) -> str:
     value = given.get(name)
     return value.strip() if isinstance(value, str) else ""
@@ -154,8 +171,8 @@ def agent_tools(shell: AgentShell, save_todo: Callable[[list[dict[str, str]]], N
         return shell.start(_text(given, "name"), given["command"], kind(given))
 
     def todo(given: dict[str, Any]) -> ToolResult:
-        items = given.get("items")
-        if not isinstance(items, list):
+        items = as_list(given.get("items"))
+        if items is None:
             return ToolResult(False, "todo needs the list of items, each with text and state.")
         kept = []
         for item in items:

@@ -1,5 +1,6 @@
 """Running an agent: one recorded session with one role, one model and one set of permissions."""
 
+import base64
 import json
 import logging
 import time
@@ -37,6 +38,44 @@ class Tools(Protocol):
     def execute(self, name: str, arguments: dict[str, Any]) -> ToolResult: ...
 
 
+_RESUMED = (
+    "Your work was interrupted and goes on now. Programs that you started are no longer running, and your shell is in "
+    "the root of the project again, without the variables you set. Look at the state of the project if you are not "
+    "sure where you were, and continue."
+)
+
+
+def dump_messages(messages: list[Message]) -> list[dict[str, Any]]:
+    """A conversation as it is stored. What only a provider understands is left out: it goes on from the text."""
+    return [
+        {
+            "role": m.role,
+            "content": m.content,
+            "tool_calls": [{"name": c.name, "arguments": c.arguments, "id": c.id} for c in m.tool_calls],
+            "tool_name": m.tool_name,
+            "tool_call_id": m.tool_call_id,
+            "thinking": m.thinking,
+            "images": [base64.b64encode(i).decode() for i in m.images],
+        }
+        for m in messages
+    ]
+
+
+def load_messages(stored: list[dict[str, Any]]) -> list[Message]:
+    return [
+        Message(
+            m["role"],
+            m["content"],
+            [ToolInvocation(c["name"], c["arguments"], c.get("id", "")) for c in m.get("tool_calls", [])],
+            m.get("tool_name"),
+            m.get("tool_call_id"),
+            [base64.b64decode(i) for i in m.get("images", [])],
+            m.get("thinking", ""),
+        )
+        for m in stored
+    ]
+
+
 class AgentSession:
     def __init__(
         self,
@@ -49,7 +88,9 @@ class AgentSession:
         scope: Scope,
         cancelled: Cancelled,
         transcript: Path,
+        restored: list[Message] | None = None,
     ) -> None:
+        self._restored = restored  # its conversation so far, if this work was interrupted
         self._runner = runner
         self.run_id = run_id
         self.definition = definition
@@ -128,9 +169,18 @@ class AgentSession:
         before_call: Callable[[], None] = lambda: None,
     ) -> str:
         """Let the agent use tools until it finishes. `before_call` can stop it, when a budget is used up."""
-        messages = [self._system(tools=True), Message("user", prompt)]
-        self._write_transcript("prompt", messages=[m.__dict__ for m in messages])
+        names = {s.name for s in toolbox.specs}
+        if self._restored:
+            messages = [self._system(tools=True), *self._restored[1:]]
+            if (done := self._catch_up(messages, toolbox)) is not None:
+                return done
+            messages.append(Message("user", _RESUMED))
+            self._write_transcript("resumed", messages=len(messages))
+        else:
+            messages = [self._system(tools=True), Message("user", prompt)]
+            self._write_transcript("prompt", messages=[m.__dict__ for m in messages])
         budget = self.model.context_length - self.model.max_output_tokens
+        self._save(messages)
 
         effort = self._effort
 
@@ -152,10 +202,17 @@ class AgentSession:
             effort = effort_after(result, self.model) or self._effort
             return result
 
-        names = {s.name for s in toolbox.specs}
         self.finished = False
         while True:
-            summary = run_tool_loop(messages, chat, lambda call: self._execute(toolbox, call), names, max_steps, budget)
+            summary = run_tool_loop(
+                messages,
+                chat,
+                lambda call: self._execute(toolbox, call),
+                names,
+                max_steps,
+                budget,
+                lambda: self._save(messages),
+            )
             if (said := self._said_meanwhile()) is None:
                 break
             last = next(n for n in range(len(messages) - 1, -1, -1) if messages[n].role == "assistant")
@@ -164,6 +221,25 @@ class AgentSession:
             messages.append(Message("user", said))
         self.finished = True
         return summary
+
+    def _save(self, messages: list[Message]) -> None:
+        """Keep the conversation with the run, so that a restart or a pause continues it instead of starting again."""
+        with self._runner.db.session() as s:
+            s.get_one(AgentRun, self.run_id).conversation = dump_messages(messages)
+
+    def _catch_up(self, messages: list[Message], toolbox: Tools) -> str | None:
+        """Carry out tool calls that the agent had asked for when it was interrupted. Returns its summary if one of
+        them was to finish."""
+        last = next((n for n in range(len(messages) - 1, -1, -1) if messages[n].role == "assistant"), None)
+        if last is None:
+            return None
+        for call in messages[last].tool_calls[len(messages) - last - 1 :]:
+            outcome = self._execute(toolbox, call)
+            if outcome.finished:
+                self.finished = True
+                return outcome.text
+            messages.append(Message("tool", outcome.text, tool_name=call.name, tool_call_id=call.id))
+        return None
 
     def _execute(self, toolbox: Tools, call: ToolInvocation) -> ToolResult:
         started = time.monotonic()
@@ -223,9 +299,15 @@ class AgentRunner:
         model = model or self.gateway.registry.for_role(role)
         guide = guide_for(activity) if model.use_skills else None
         effort = (model.careful_effort if activity in CAREFUL else None) or model.reasoning_effort
-        run_id = new_id()
+        earlier = self._interrupted(role, purpose, scope)
+        restored = load_messages(earlier.conversation or []) if earlier else None
+        run_id = earlier.id if earlier else new_id()
         scope = replace(scope, agent_run_id=run_id)
-        transcript = self._settings.logs_dir / "agents" / time.strftime("%Y-%m-%d") / f"{run_id}.jsonl"
+        transcript = (
+            Path(earlier.transcript_path)
+            if earlier and earlier.transcript_path
+            else self._settings.logs_dir / "agents" / time.strftime("%Y-%m-%d") / f"{run_id}.jsonl"
+        )
         transcript.parent.mkdir(parents=True, exist_ok=True)
         options = {
             "context_length": model.context_length,
@@ -238,23 +320,30 @@ class AgentRunner:
         if guide:
             options["skill_sha256"] = guide.sha256  # the exact text is in the transcript
         with self.db.session() as s:
-            s.add(
-                AgentRun(
-                    id=run_id,
-                    project_id=scope.project_id,
-                    workflow_id=scope.workflow_id,
-                    task_id=scope.task_id,
-                    role=role,
-                    definition_version=definition.version,
-                    purpose=purpose,
-                    model_ref=model.model_ref,
-                    model_options=options,
-                    skills=[guide.skill] if guide else [],
-                    transcript_path=str(transcript),
+            if earlier:
+                row = s.get_one(AgentRun, run_id)
+                row.status, row.error, row.finished_at = "RUNNING", None, None
+                row.model_ref, row.model_options = model.model_ref, options
+        if not earlier:  # an interrupted run keeps its record
+            with self.db.session() as s:
+                s.add(
+                    AgentRun(
+                        id=run_id,
+                        project_id=scope.project_id,
+                        workflow_id=scope.workflow_id,
+                        task_id=scope.task_id,
+                        role=role,
+                        definition_version=definition.version,
+                        purpose=purpose,
+                        model_ref=model.model_ref,
+                        model_options=options,
+                        skills=[guide.skill] if guide else [],
+                        transcript_path=str(transcript),
+                    )
                 )
-            )
-        self.events.emit("agent.started", f"{definition.title} started: {purpose}", scope, role=role)
-        session = AgentSession(self, run_id, definition, guide, effort, model, scope, cancelled, transcript)
+        verb = "goes on" if earlier else "started"
+        self.events.emit("agent.started", f"{definition.title} {verb}: {purpose}", scope, role=role)
+        session = AgentSession(self, run_id, definition, guide, effort, model, scope, cancelled, transcript, restored)
         try:
             yield session
         except OperationCancelled:
@@ -264,10 +353,23 @@ class AgentRunner:
             self._finish(session, "INTERRUPTED", f"Waiting for approval: {exc}"[:2000])
             raise
         except Exception as exc:
-            self._finish(session, "FAILED", f"{type(exc).__name__}: {exc}"[:2000])
+            waits = getattr(exc, "pauses", False)  # the developer paused it, or its budget is used up
+            self._finish(session, "INTERRUPTED" if waits else "FAILED", f"{type(exc).__name__}: {exc}"[:2000])
             raise
         else:
             self._finish(session, "FINISHED", None)
+
+    def _interrupted(self, role: str, purpose: str, scope: Scope) -> AgentRun | None:
+        """The same work of the same agent, if it was stopped before it finished and its conversation was kept."""
+        if scope.workflow_id is None:
+            return None
+        with self.db.session() as s:
+            same = (AgentRun.workflow_id == scope.workflow_id) & (AgentRun.role == role) & (AgentRun.purpose == purpose)
+            task = AgentRun.task_id.is_(None) if scope.task_id is None else AgentRun.task_id == scope.task_id
+            last = s.scalar(select(AgentRun).where(same & task).order_by(AgentRun.created_at.desc()).limit(1))
+        if last is None or last.status == "FINISHED" or not last.conversation:
+            return None
+        return last
 
     def _finish(self, session: AgentSession, status: str, error: str | None) -> None:
         with self.db.session() as s:

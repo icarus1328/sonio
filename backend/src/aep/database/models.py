@@ -189,6 +189,7 @@ class Task(_Id, Base):
     # Who does it, as {"agent", "model_id"}. Several compete. Empty means whoever has the role.
     crew: Mapped[list[Any]] = mapped_column(default=list, server_default=text("'[]'::jsonb"))
     race: Mapped[list[Any] | None]  # how those who competed did, in the order of the crew
+    batch: Mapped[str | None]  # which call of the lead handed it out
     state: Mapped[str] = mapped_column(default=TaskState.CREATED)
     attempts: Mapped[int] = mapped_column(default=0)
     last_error: Mapped[str | None]
@@ -262,6 +263,7 @@ class AgentRun(_Id, Base):
     model_options: Mapped[dict[str, Any]] = mapped_column(default=dict)
     skills: Mapped[list[Any]] = mapped_column(default=list, server_default=text("'[]'::jsonb"))
     todo: Mapped[list[Any]] = mapped_column(default=list, server_default=text("'[]'::jsonb"))  # the agent's own list
+    conversation: Mapped[list[Any] | None]  # its messages so far, so that it can go on after a stop
     summary: Mapped[str | None]
     error: Mapped[str | None]
     inference_calls: Mapped[int] = mapped_column(default=0)

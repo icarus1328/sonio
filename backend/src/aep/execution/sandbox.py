@@ -7,17 +7,21 @@ project, and what a command made is only taken over as plain files that the agen
 """
 
 import os
+import re
 import shutil
+import zlib
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
-from aep.domain.errors import OperationCancelled, PolicyViolationError
+from aep.domain.errors import AepError, OperationCancelled, PolicyViolationError
 from aep.execution.paths import resolve_in_workspace
 from aep.execution.run_folder import SKIPPED, entries, is_link, link_packages, remove_tree
 from aep.git_integration.repository import GitRepository
 
 _MAX_FILE_BYTES = 5_000_000
 _MAX_FILES = 500
+_STATE = "sonio-state"  # which state of the project the copy's repository shows
+_GIT_CONFIG = "[core]\n\trepositoryformatversion = 0\n\tfilemode = false\n\tbare = false\n\tignorecase = true\n"
 
 
 class Sandbox:
@@ -84,6 +88,73 @@ class Sandbox:
             if (self.files / relative).is_file():
                 take(relative)
         return taken
+
+    # Git. The copy has a repository of its own, so that agents can use git status, diff, log and commit.
+    #
+    # The repository of the project itself is never given to code in a container: its settings and hooks decide which
+    # programs Git starts, and the platform runs Git there. The platform in turn never runs Git in the copy's
+    # repository, for the same reason. It only writes a few plain files into it and reads a few back.
+
+    def repository(self, workspace: Path) -> Path | None:
+        """Make the copy's repository show the state of the project. Returns the folder with the project's history,
+        which code in the container must be able to read, or nothing if the project has no commit yet."""
+        real = workspace / ".git"
+        if real.is_file():  # a working copy of one agent: its own state, and the history of the project
+            own = (workspace / real.read_text("utf-8").partition(":")[2].strip()).resolve()
+            common = (own / (own / "commondir").read_text("utf-8").strip()).resolve()
+        else:
+            own = common = real
+        try:
+            head = GitRepository(workspace).head()
+        except AepError:
+            return None
+        index = own / "index"
+        state = f"{head} {index.stat().st_mtime_ns if index.is_file() else 0}"
+        git = self.files / ".git"
+        marker = git / _STATE
+        if not is_link(str(git)) and marker.is_file() and not is_link(str(marker)):
+            if marker.read_text("utf-8", errors="replace").strip() == state:
+                return common / "objects"
+        _delete(git)  # whatever the code in the container made of it
+        (git / "objects" / "info").mkdir(parents=True)
+        (git / "refs" / "heads").mkdir(parents=True)
+        (git / "HEAD").write_text("ref: refs/heads/work\n", "utf-8", newline="\n")
+        (git / "refs" / "heads" / "work").write_text(f"{head}\n", "utf-8", newline="\n")
+        (git / "config").write_text(_GIT_CONFIG, "utf-8", newline="\n")
+        alternates = (common / "objects").as_posix()
+        (git / "objects" / "info" / "alternates").write_text(f"{alternates}\n", "utf-8", newline="\n")
+        if index.is_file():
+            shutil.copyfile(index, git / "index")
+        marker.write_text(state, "utf-8")
+        return common / "objects"
+
+    def agent_commit(self) -> str | None:
+        """The message of a commit that code in the container made since `repository`, if there is one."""
+        git = self.files / ".git"
+        try:
+            if not self._plain(git / _STATE) or not self._plain(git / "HEAD"):
+                return None
+            known = (git / _STATE).read_text("utf-8", errors="replace").split(" ")[0]
+            head = (git / "HEAD").read_text("utf-8", errors="replace").strip()
+            if head.startswith("ref: "):
+                name = head[5:].strip()
+                if ".." in name or not name.startswith("refs/") or not self._plain(git / name):
+                    return None
+                head = (git / name).read_text("utf-8", errors="replace").strip()
+            if not re.fullmatch(r"[0-9a-f]{40}", head) or head == known:
+                return None
+            stored = git / "objects" / head[:2] / head[2:]
+            if not self._plain(stored) or stored.stat().st_size > 1_000_000:
+                return "Work of the agent"
+            content = zlib.decompressobj().decompress(stored.read_bytes(), 1_000_000)
+            message = content.partition(b"\n\n")[2].decode("utf-8", errors="replace").strip()
+            return message[:2000] or "Work of the agent"
+        except (OSError, zlib.error):
+            return None
+
+    def _plain(self, path: Path) -> bool:
+        """Whether a file is really in the copy, and not a link that leads somewhere else."""
+        return path.is_file() and not is_link(str(path)) and self._inside(path)
 
     def _inside(self, path: Path) -> bool:
         wanted = os.path.join(os.path.realpath(self.files), path.relative_to(self.files))

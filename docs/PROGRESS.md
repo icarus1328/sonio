@@ -2,6 +2,60 @@
 
 What was done, how it was tested, what failed, what is next. Newest session first.
 
+## 18 December 2026, night: Phase 1, second session
+
+Decisions from you: relay with a list for each project plus a second PostgreSQL instance for projects (not built yet, Phase 5); $5 for each Fable task and $12 in total; DeepSeek after you add the key; push at the end of every session.
+
+### Done
+
+| Item | State |
+|---|---|
+| Full backend tests and interface tests rerun | 476 passed before this session's changes; see below for after |
+| Task 1 again with Qwen after the verify fix | **Confirmed**: verified in one round, 12 min 53 s instead of 18 min |
+| Git inside the sandbox | **Done** |
+| 3. Save each conversation, resume mid-conversation | **Done** |
+| 4. Budgets | Pausing for a budget now continues the conversation. Still missing: fields in the interface, cost shown live, prices you can edit |
+| Acceptance with Fable 5.2 | **3 of 3 passed** |
+| Acceptance with Qwen 3.8 27B | 2 of 3 passed; the third is being repeated after two fixes |
+| Acceptance with DeepSeek | Waiting for your key |
+
+**Git for agents.** `git` was on the sandbox's PATH, but the copy that commands run in had no repository, and the project's own `.git` is outside what a container may touch. It stays outside: a repository's settings and hooks decide which programs Git starts, and Sonio runs Git in the project. Each copy now has a small repository of its own that reads the project's history and cannot change it. `git status`, `diff`, `log` and `commit` work. When an agent commits, Sonio makes the same commit in the project with the agent's message, and never runs Git in the copy's repository. Known limit: Sonio's commit holds all changed files, also if the agent staged only some.
+
+**Conversations.** After every model call and every tool result the conversation is stored with the agent's run. After a pause, a used-up budget or a stop of Sonio, the same agent goes on from there, carries out tool calls that were still open, and is told that its programs and its shell's state are gone. Tasks that the lead handed out are found again: finished ones return their report, the others go on. A pause now takes effect before the next model call, not only between the four steps.
+
+### Acceptance runs
+
+Three tasks on small Python projects (`evals/phase1.py`): fix three failing tests; add a `remove` command and a total line across three files with tests; fix a crash from a stack trace and add a test. "Passed" means that the work ended verified **and** a check of mine, which the agents never see, passes on the result.
+
+| Task | Fable 5.2 | Qwen 3.8 27B | DeepSeek |
+|---|---|---|---|
+| Failing tests | Passed, 92 s, $1.18 | Passed, 12 min 53 s, free | Not run |
+| Feature in three files | Passed, 157 s, $2.60 | **Not finished**: paused after 60 minutes by the time budget | Not run |
+| Bug from a stack trace | Passed, 66 s, $0.78 | Passed, 5 min 17 s, free | Not run |
+
+Fable total: at most $4.56 of the $12. The cost counts input that the provider read from its cache at the full price, so the real cost is lower.
+
+### What failed, and what the runs showed
+
+1. **The feature task with Qwen did not finish, and two bugs of Sonio were the reason.**
+   - **Temporary files landed in the project.** Windows gives code in a container a folder for temporary files that does not exist, so Python used the folder it ran in. The tests of the project made dozens of `tmp...` folders there, and the model spent more than half an hour removing them. Fixed: the folder is made before every program starts.
+   - **Criteria were garbled.** The model sent its list of criteria as text, and Sonio recorded every character as a criterion: 487 of them. Fixed: a list that arrives as text is read as a list, for criteria, tasks and the todo list.
+   - The code it wrote in the first 15 minutes was complete and its tests passed. The task is being repeated.
+2. **A local model is slow on long conversations.** 25 model calls took 61 minutes, about 2.5 minutes each at the end, because the whole conversation is sent every time. Context compaction (Phase 3) should help.
+3. **Fable costs more than expected on small tasks**: $1.18 for a three-line fix. The verify agent alone made 11 model calls there. Prompt caching exists; whether it takes effect was not measured.
+4. `start_process` waited a fixed two seconds for a program's first output, which was too short while the PC was busy. It now waits until the program prints something or ends, at most 15 seconds.
+
+### Tests
+
+- Backend, all files except the live-model tests: 478 passed, 1 failed (the `start_process` timing above, fixed and passing since).
+- New since then and passing: Git in the copy, temporary files, lists as text, resume after a pause, pause for a budget.
+- Interface component tests: 33 passed.
+- Not run again after the last fixes: the whole backend suite in one go. The browser tests are still the old ones.
+
+### Next
+
+Item 2 (live view: model text, tool calls, todo lists), the rest of item 4 (budget fields, live cost, prices), item 5 (model for each agent in each project, local only, pause on model errors), item 6 (edit format for each model), item 8 (delete leftover code), the merge tool, and the test that agents cannot read secrets.
+
 ## 18 December 2026, later: Phase 1, first session
 
 Decisions from you: keep Sonio's own agent loop; default model `claude-fable-5-2` (set); testing on a local model where possible.

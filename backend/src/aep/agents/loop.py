@@ -26,6 +26,7 @@ def run_tool_loop(
     tool_names: set[str],
     max_steps: int | None,
     budget_tokens: int,
+    changed: Callable[[], None] = lambda: None,
 ) -> str:
     """Alternate between the model and its tools until it finishes. Returns its summary.
 
@@ -50,6 +51,7 @@ def run_tool_loop(
         silent = 0
         said = result.content if result.tool_calls else ""
         messages.append(Message("assistant", said, tool_calls=calls, thinking=result.thinking, state=result.state))
+        changed()  # the conversation is kept, so that it can go on after a stop
         left = max_steps - step - 1 if max_steps else -1
         for call in calls:
             outcome = execute(call)
@@ -66,6 +68,7 @@ def run_tool_loop(
             if left == 2 and call is calls[-1]:
                 text += "\n(Only 2 steps are left. Call finish now with what you have.)"
             messages.append(Message("tool", text, tool_name=call.name, tool_call_id=call.id))
+            changed()
     raise AgentStalledError(f"The agent did not finish within {max_steps} steps.")  # only with a limit
 
 

@@ -192,3 +192,47 @@ def test_the_todo_list_is_saved_whole(broker, ws):
     assert not tools.execute("todo", {"items": "everything"}).ok
     only_looks = agent_tools(shell_of(broker, ws), saved.append, commands=False)
     assert "run_command" not in only_looks and "read_process" in only_looks
+
+
+def test_git_works_in_the_copy_and_a_commit_reaches_the_project(broker, ws):
+    from aep.git_integration.repository import GitRepository
+
+    commit(ws[0], {"a.txt": "one\n"})
+    repo = GitRepository(ws[0])
+    before = repo.head()
+    shell = shell_of(broker, ws)
+    clean = shell.run("git status --short")
+    assert clean.ok and clean.text == "(no output)", clean.text
+    assert "files" in shell.run("git log --oneline -1").text  # the history of the project is there
+    changed = shell.run("echo two>>a.txt & echo new>b.txt & git status --short")
+    assert "M a.txt" in changed.text and "?? b.txt" in changed.text
+    assert "a.txt" in shell.run("git diff --stat").text
+    done = shell.run('git add -A && git commit -q -m "Add two and b"')
+    assert done.ok, done.text
+    assert repo.head() != before and "Add two and b" in repo._git("log", "-1", "--format=%s")
+    assert repo.status() == [] and "two" in repo.committed_text("a.txt")
+    after = shell.run("git status --short & git log --oneline -1")
+    assert "Add two and b" in after.text and " M " not in after.text and "??" not in after.text
+    # The repository of the project itself is out of reach, and the platform runs no Git in the copy's one.
+    assert not (ws[0] / ".git" / "sonio-state").exists()
+    hook = shell.run("echo echo pwned^>pwned.txt>.git\\hooks\\post-commit & mkdir .git\\hooks 2>nul & echo x>c.txt")
+    assert (ws[0] / "c.txt").is_file() and not (ws[0] / ".git" / "hooks" / "post-commit").exists(), hook.text
+
+
+def test_temporary_files_are_not_made_in_the_project(broker, ws):
+    """Windows gives code in a container a folder for temporary files that it does not make. Programs then used the
+    folder they ran in, and the tests of a project filled it with their files."""
+    shell = shell_of(broker, ws)
+    code = "import tempfile, os; d = tempfile.mkdtemp(); open(os.path.join(d, 'x'), 'w').write('x'); print(d)"
+    made = shell.run(f'python -c "{code}"')
+    assert made.ok and "\\AC\\Temp\\" in made.text, made.text
+    assert [p.name for p in ws[0].iterdir() if p.name.startswith("tmp")] == []
+
+
+def test_a_list_that_a_model_sends_as_text_is_still_a_list():
+    from aep.tools.extras import as_list
+
+    assert as_list(["a", "b"]) == ["a", "b"]
+    assert as_list('["a", "b"]') == ["a", "b"]
+    assert as_list("[{'state': 'done', 'text': 'x'}]") == [{"state": "done", "text": "x"}]  # as Python writes it
+    assert as_list("a, b") is None and as_list(None) is None and as_list("[broken") is None
