@@ -44,6 +44,7 @@ function Settings({ model, onSaved }: { model: Model; onSaved: () => void }) {
   const [effort, setEffort] = useState(known(model.reasoning_effort));
   const [careful, setCareful] = useState(known(model.careful_effort));
   const [skills, setSkills] = useState(model.use_skills);
+  const [edits, setEdits] = useState<string>(model.edit_format ?? "");
   const own = (value: number | null) => (value === null ? "" : String(value));
   const [prices, setPrices] = useState({
     price_input: own(model.price_input), price_output: own(model.price_output),
@@ -72,6 +73,7 @@ function Settings({ model, onSaved }: { model: Model; onSaved: () => void }) {
             max_output_tokens: Number(output),
             temperature: Number(temperature),
             use_skills: skills,
+            edit_format: edits || null,
             ...(model.cloud ? Object.fromEntries(Object.entries(prices).map(([k, v]) => [k, v.trim() === "" ? null : Number(v)])) : {}),
             ...(model.supports_thinking ? { reasoning_effort: effort || null, careful_effort: careful || null } : {}),
           }),
@@ -100,6 +102,14 @@ function Settings({ model, onSaved }: { model: Model; onSaved: () => void }) {
             <Level name="Reasoning for planning and checking" same="Same as for code" levels={model.thinking_levels} value={careful} onChange={setCareful} />
           </>
         )}
+        <label className="field">
+          <span>Changes files with</span>
+          <select value={edits} onChange={(e) => setEdits(e.target.value)}>
+            <option value="">{`By its name (${model.edits_with === "patch" ? "patches" : "replacing text"})`}</option>
+            <option value="replace">Replacing text</option>
+            <option value="patch">Patches, as OpenAI's models write them</option>
+          </select>
+        </label>
         <button className="button primary" disabled={busy}>Save</button>
       </div>
       <label className="row small">

@@ -192,6 +192,8 @@ You verify finished software that others built. Your report decides whether the 
 - You investigate; you do not change files. Report what is wrong so exactly that somebody can fix it: the command,
   what came out, and what should have come out.
 - "Confirmed" means you saw it work. If you could not check a criterion, it is not confirmed, and you say why.
+- When you record a judgement, name in `calls` the commands that show it, exactly as you ran them. The report prints
+  them with the output that was recorded. A judgement without them is printed with the words "no evidence".
 - run_command runs any command in a place that is closed off from the rest of the computer. Start a server with
   start_process, call it with a command, and end it with stop_process.
 """,

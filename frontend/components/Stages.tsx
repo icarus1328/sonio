@@ -36,7 +36,29 @@ export function Stages({
         )}
       </div>
       {waits && !busy && (
-        <p className="muted small">{`Stage ${waits.number} is finished but not merged. Look at it, then merge it to go on.`}</p>
+        <div className="stack" role="group" aria-label="Your decision">
+          <p className="small">
+            {`Stage ${waits.number} is finished but was not merged, because the verify agent did not confirm everything. Merge it as it is, or build the stage again.`}
+          </p>
+          {!!waits.unconfirmed?.length && (
+            <ul className="small" aria-label="Not confirmed">
+              {waits.unconfirmed.map((c) => (
+                <li key={c.number}>
+                  <strong>{`AC ${c.number}: `}</strong>{c.statement}
+                  {c.evidence && <div className="muted">{c.evidence}</div>}
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="row">
+            <button className="button primary" disabled={sending} onClick={() => run(() => api(`/workflows/${waits.workflow_id}/accept`, "POST"))}>
+              {`Merge stage ${waits.number} as it is`}
+            </button>
+            <button className="button" disabled={sending} onClick={() => run(() => api(`/projects/${projectId}/stages/continue?again=true`, "POST"))}>
+              {`Build stage ${waits.number} again`}
+            </button>
+          </div>
+        </div>
       )}
       <ol className="stages">
         {stages.map((s) => (

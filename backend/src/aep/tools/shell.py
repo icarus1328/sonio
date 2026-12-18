@@ -9,6 +9,7 @@ import contextlib
 import re
 import threading
 import time
+import uuid
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
@@ -25,6 +26,35 @@ from aep.tools.toolbox import ToolResult
 _OUTPUT = 12_000
 _VOLATILE = {"SONIO_RC", "ERRORLEVEL", "CMDCMDLINE", "RANDOM", "TIME", "DATE", "CD", "PROMPT", "SONIO_COMMAND", "_"}
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,30}")
+_UNKNOWN = "is not recognized as an internal or external command"
+_COULD_NOT_START = -1073741502  # 0xC0000142: a library of the program refused to start
+_OTHER_SYSTEM = (
+    "\n(This is the Windows command prompt. Commands of other systems such as ls, cat, rm, cp, mv and pwd work in "
+    "PowerShell: give shell=powershell. grep is findstr here, or the tool search. A file is written with the file "
+    "tools, not with a here-document.)"
+)
+# `dir` in the command prompt asks Windows for the name of the drive, which code in a container may not read, so it
+# only says "Access is denied". Listing the folder itself is allowed, and PowerShell does just that.
+_DIR = re.compile(r"(^\s*@?|[&|(]\s*@?)dir(?=$|[\s/])", re.IGNORECASE)
+_DIR_SCRIPT = """\
+$names = $false; $deep = $false; $all = $false; $paths = @()
+foreach ($a in $args) {
+  if ($a.StartsWith('/')) {
+    foreach ($part in $a.Split('/')) {
+      if ($part) {
+        switch ($part.Substring(0, 1).ToLower()) { 'b' { $names = $true } 's' { $deep = $true } 'a' { $all = $true } }
+      }
+    }
+  } else { $paths += $a }
+}
+if ($paths.Count -eq 0) { $paths = @('.') }
+try {
+  $found = Get-ChildItem -Path $paths -Force:$all -Recurse:$deep -ErrorAction Stop
+  if ($names -and $deep) { $found | ForEach-Object { $_.FullName } }
+  elseif ($names) { $found | ForEach-Object { $_.Name } }
+  else { $found | Out-String -Width 200 }
+} catch { Write-Output "File Not Found: $($_.Exception.Message)"; exit 1 }
+"""
 
 
 @dataclass
@@ -74,6 +104,7 @@ class AgentShell:
         self._cancelled = cancelled
         self._key = key
         self._keep = keep
+        self._session = uuid.uuid4().hex  # what its programs write stays between its commands
         self._number = 0
         self._folder = ""  # where the agent is, from the root of the project
         self._variables: dict[str, str] = {}  # what it set
@@ -107,6 +138,7 @@ class AgentShell:
             cancelled=self._cancelled,
             shown=command,
             in_turn=self._turn is not None,
+            session=self._session,
         )
         self._remember(place, root)
         self._adopt_commit()
@@ -114,6 +146,13 @@ class AgentShell:
         where = f"\n(now in the folder {self._folder})" if self._folder else ""
         if result.ok:
             return ToolResult(True, output + where)
+        if shell != "powershell" and _UNKNOWN in output:
+            output += _OTHER_SYSTEM
+        if result.exit_code == _COULD_NOT_START:
+            output += (
+                "\n(The program could not start in this closed-off place. That happens to the Unix tools that come "
+                "with Git for Windows, such as bash, sh, ls, cat, grep and sed." + _OTHER_SYSTEM[2:]
+            )
         if result.outcome == "timed_out":
             end = (
                 f"stopped after {seconds:.0f} seconds. Give more with `seconds`, or use start_process for a program "
@@ -183,6 +222,11 @@ class AgentShell:
             ]
             file.write_text("\r\n".join(text) + "\r\n", "utf-8-sig")
             return f'powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{file}"'
+        if any(_DIR.search(line) for line in lines):
+            helper = place / "dir.ps1"
+            helper.write_text(_DIR_SCRIPT, "utf-8-sig")
+            listing = f'powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{helper}"'
+            lines = [_DIR.sub(lambda m: m[1] + listing, line) for line in lines]
         text = [
             "@echo off",
             *(f'set "{name}={value.replace("%", "%%")}"' for name, value in self._variables.items()),
@@ -255,6 +299,7 @@ class AgentShell:
                 shown=process.command,
                 in_turn=True,
                 forever=True,
+                session=self._session,
             )
             process.ended = (
                 "It was stopped." if process.stop.is_set() else f"It ended with exit code {result.exit_code}."

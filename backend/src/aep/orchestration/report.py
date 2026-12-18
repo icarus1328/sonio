@@ -42,9 +42,17 @@ def render_report(data: dict[str, Any]) -> str:
 
     lines += ["## Acceptance criteria", ""]
     lines += _table(
-        ["#", "Criterion", "Status", "Evidence"],
+        ["#", "Criterion", "Status", "What the verify agent says"],
         [[c["number"], c["statement"], c["status"], c["evidence"]] for c in data["criteria"]],
     )
+    lines += ["", "### Evidence", "", "The calls that the verify agent named, with the output that was recorded.", ""]
+    for c in data["criteria"]:
+        cited = c.get("cited") or []
+        lines.append(f"**AC {c['number']}** ({c['status']}): {'' if cited else 'no evidence'}")
+        for call in cited:
+            output = str(call["output"]).strip().replace("```", "~~~") or "(no output)"
+            lines += ["", f"`{_cell(call['input'])}` ({call['tool']})", "", "```", output, "```"]
+        lines.append("")
     lines += ["", "## Verification", "", f"Verified commit: `{data['verified_commit']}` on `{data['branch']}`", ""]
     lines += [f"- {c['name']}: {c['status']}. {c['detail'].splitlines()[0]}" for c in data["checks"] if c["detail"]]
     if tests := data["tests"]:

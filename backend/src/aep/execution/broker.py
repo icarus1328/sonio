@@ -26,7 +26,7 @@ from aep.execution.isolation import Attached, Isolation, IsolationMode, Limits, 
 from aep.execution.paths import resolve_in_workspace
 from aep.execution.policy import CommandPolicy, Program, check_line
 from aep.execution.run_folder import RunFolder, package_folders, remove_tree
-from aep.execution.sandbox import Sandbox
+from aep.execution.sandbox import Sandbox, Synced
 from aep.observability.events import EventLog, Scope
 
 log = logging.getLogger(__name__)
@@ -147,6 +147,8 @@ class ExecutionBroker:
         # report. Only one thing at a time runs for a project, and for all of them if Windows does not separate them.
         self._turns: defaultdict[str, threading.Lock] = defaultdict(threading.Lock)
         self._sharing = threading.Lock()
+        self._seen: dict[str, tuple[str, Synced]] = {}  # per sandbox: the shell that last used it
+        self._seen_lock = threading.Lock()
         self._homes: dict[Path, Path] = {}  # working copy of an agent -> its project
         self._opened: set[tuple[str, Path]] = set()  # who was let into the tools of which project
 
@@ -381,11 +383,13 @@ class ExecutionBroker:
         shown: str | None = None,
         in_turn: bool = False,
         forever: bool = False,
+        session: str | None = None,
     ) -> CommandResult:
         """Run a command line as an agent wrote it, with any program of this computer. The isolation confines it.
 
         `in_turn` is for an agent that has a program running in the background: the caller holds the turn of the
         project, and nothing of what that program uses is cleared. `forever` is for such a program itself.
+        `session` names the shell of one agent: what its programs wrote in the sandbox stays for its next commands.
 
         Normally it runs in a temporary copy. With `lasting`, the project has a sandbox, where downloaded packages and
         compiled files stay. `keep` then says which new files go into the project. `fresh` takes only the downloads
@@ -415,8 +419,9 @@ class ExecutionBroker:
             if sandbox and not in_turn:
                 sandbox.prepare()
             place: RunFolder | Sandbox
+            seen = self._seen_by(sandbox, session) if sandbox else None
             if sandbox and not fresh:
-                sandbox.update(workspace, cancelled)
+                sandbox.update(workspace, cancelled, seen)
                 if history := sandbox.repository(workspace):  # agents use git there, and it reads the history
                     self._isolation.share(history, _owner(workspace))
                 place = sandbox
@@ -447,7 +452,7 @@ class ExecutionBroker:
                     )
                 files = RunFolder(place.root).collect(collect)
                 if sandbox and keep and result.outcome != "cancelled":
-                    kept = sandbox.bring_back(workspace, keep)
+                    kept = sandbox.bring_back(workspace, keep, seen)
             finally:
                 if isinstance(place, RunFolder):
                     place.remove()
@@ -492,6 +497,19 @@ class ExecutionBroker:
             files,
             tuple(kept),
         )
+
+    def _seen_by(self, sandbox: Sandbox, session: str | None) -> Synced | None:
+        """What this shell last saw of the sandbox. Another shell, or a command without one, starts anew."""
+        key = str(sandbox.root)
+        with self._seen_lock:
+            if session is None:
+                self._seen.pop(key, None)
+                return None
+            owner, seen = self._seen.get(key, ("", Synced()))
+            if owner != session:
+                seen = Synced()
+                self._seen[key] = (session, seen)
+            return seen
 
     def _long_limits(self, timeout_s: float | None = None) -> Limits:
         longest = self._settings.long_command_timeout_s

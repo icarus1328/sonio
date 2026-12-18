@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import distinct_on
 
 from aep.api.common import ContainerDep, as_dict
-from aep.database.models import ArchitectureDecision, Lesson, Stage, Workflow
+from aep.database.models import AcceptanceCriterion, ArchitectureDecision, Lesson, Stage, Workflow
 from aep.domain.errors import InvalidInputError, NotFoundError
 from aep.git_integration.repository import GitRepository
 
@@ -74,7 +74,7 @@ def get_project(project_id: str, c: ContainerDep) -> dict[str, Any]:
         decisions = select(ArchitectureDecision).where(ArchitectureDecision.project_id == project_id)
         records = [as_dict(d) for d in s.scalars(decisions.order_by(ArchitectureDecision.number))]
         built = {w["id"]: w for w in workflows}
-        stages = [
+        stages: list[dict[str, Any]] = [
             {
                 "number": x.number,
                 "title": x.title,
@@ -83,18 +83,28 @@ def get_project(project_id: str, c: ContainerDep) -> dict[str, Any]:
                 "status": built.get(x.workflow_id, {}).get("status"),
                 "verdict": built.get(x.workflow_id, {}).get("verdict"),
                 "merged": bool(built.get(x.workflow_id, {}).get("merged_commit")),
+                "unconfirmed": [],
             }
             for x in s.scalars(select(Stage).where(Stage.project_id == project_id).order_by(Stage.number))
         ]
+        for stage in stages:  # a finished stage that waits for the developer: what was not confirmed in it
+            if stage["status"] == "COMPLETED" and not stage["merged"]:
+                criteria = select(AcceptanceCriterion).where(AcceptanceCriterion.workflow_id == stage["workflow_id"])
+                stage["unconfirmed"] = [
+                    {"number": c.number, "statement": c.statement, "evidence": c.evidence}
+                    for c in s.scalars(criteria.order_by(AcceptanceCriterion.number))
+                    if c.status != "VERIFIED"
+                ]
     workspace = str(c.projects.workspace(project))
     return {**as_dict(project), "workspace": workspace, "workflows": workflows, "decisions": records, "stages": stages}
 
 
 @router.post("/{project_id}/stages/continue")
-def continue_build(project_id: str, c: ContainerDep) -> dict[str, Any]:
-    """Build the next stage of an application, or again the one whose work failed or was stopped."""
+def continue_build(project_id: str, c: ContainerDep, again: bool = False) -> dict[str, Any]:
+    """Build the next stage of an application, or again the one whose work failed or was stopped. With `again`, also
+    one that is finished but was not merged."""
     c.live.close(project_id)
-    workflow = c.workflows.continue_build(project_id)
+    workflow = c.workflows.continue_build(project_id, again)
     return {"workflow": as_dict(workflow) if workflow else None}
 
 

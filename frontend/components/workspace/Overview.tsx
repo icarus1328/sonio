@@ -108,6 +108,18 @@ export function Criteria({ workflow }: { workflow: WorkflowDetail }) {
               <td>
                 {c.statement}
                 {c.evidence && <div className="muted small wrap">{c.evidence}</div>}
+                {c.evidence && !c.cited?.length && <div className="small"><strong>No evidence</strong></div>}
+                {!!c.cited?.length && (
+                  <details className="small">
+                    <summary>{`Evidence: ${c.cited.length} recorded ${c.cited.length === 1 ? "call" : "calls"}`}</summary>
+                    {c.cited.map((call, n) => (
+                      <div key={n}>
+                        <code>{call.input}</code>
+                        <pre className="wrap">{call.output.trim() || "(no output)"}</pre>
+                      </div>
+                    ))}
+                  </details>
+                )}
               </td>
               <td>
                 <Status value={c.status} />

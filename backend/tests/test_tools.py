@@ -1,6 +1,7 @@
 """The tools of an agent: files, its shell, programs that keep running, the todo list and the web."""
 
 import time
+from pathlib import Path
 
 import httpx
 import pytest
@@ -177,6 +178,128 @@ def test_a_program_keeps_running_while_commands_reach_it(broker, ws):
     shell.close()  # the end of an agent's work ends its programs
     time.sleep(1)
     assert shell.running() == [] and not shell_of(broker, ws).run(call).ok
+
+
+def test_what_a_running_program_writes_is_not_lost_at_the_next_command(broker, ws):
+    """A server keeps its data in a file of the project. Between two commands of the agent it writes there."""
+    server = (
+        "import http.server, json, pathlib\n"
+        "data = pathlib.Path('tasks.json')\n"
+        "class H(http.server.BaseHTTPRequestHandler):\n"
+        "    def do_GET(self):\n"
+        "        tasks = json.loads(data.read_text()) + [self.path]\n"
+        "        data.write_text(json.dumps(tasks))\n"
+        "        pathlib.Path('made.log').write_text('by the server')\n"
+        "        self.send_response(200); self.end_headers(); self.wfile.write(json.dumps(tasks).encode())\n"
+        "print('listening', flush=True)\n"
+        "http.server.HTTPServer(('127.0.0.1', 8766), H).serve_forever()\n"
+    )
+    commit(ws[0], {"server.py": server, "tasks.json": "[]", "notes.txt": "old"})
+    call = "python -c \"import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8766/%s').read())\""
+
+    looking = shell_of(broker, ws, None)  # an agent that may not change the project, such as the one that checks
+    assert looking.start("server", "python server.py").ok
+    assert "/one" in looking.run(call % "one").text
+    # Between the two commands the program wrote its file. The next command must not put the old one back.
+    assert looking.run("type tasks.json").text.strip() == '["/one"]'
+    assert looking.run("type made.log").text.strip() == "by the server"  # a file that it made, too
+    looking.stop("server")
+    assert looking.start("server", "python server.py").ok  # and the data is still there after a restart
+    again = looking.run(call % "two").text
+    assert "/one" in again and "/two" in again, again
+    (ws[0] / "notes.txt").write_text("new")  # what changes in the project still reaches the copy
+    assert looking.run("type notes.txt").text.strip() == "new"
+    looking.close()
+    assert (ws[0] / "tasks.json").read_text() == "[]" and not (ws[0] / "made.log").exists()  # it kept nothing
+
+    working = shell_of(broker, ws)  # the next agent starts from the project, not from what the last one left
+    assert working.run("type tasks.json").text.strip() == "[]"
+    assert not working.run("type made.log").ok
+    assert working.start("server", "python server.py").ok
+    assert "/three" in working.run(call % "three").text
+    assert working.run("type tasks.json").text.strip() == '["/three"]'
+    assert (ws[0] / "tasks.json").read_text() == '["/three"]'  # an agent that writes gets the data into the project
+    (ws[0] / "tasks.json").write_text("[]")  # the agent empties the file itself: its change wins
+    assert working.run("type tasks.json").text.strip() == "[]"
+    working.close()
+
+
+def test_dir_lists_the_folder_and_commands_of_other_systems_get_a_hint(platform_broker, ws):
+    commit(ws[0], {"src/a.txt": "a", "b.txt": "b"})
+    shell = shell_of(platform_broker, ws)
+    plain = shell.run("dir")
+    assert plain.ok and "b.txt" in plain.text and "src" in plain.text, plain.text
+    names = shell.run("dir /b src & echo after").text.split()
+    assert names[:2] == ["a.txt", "after"]
+    assert "a.txt" in shell.run("cd src && dir /b").text
+    assert "src\\a.txt" in shell.run("dir /s /b *.txt").text
+    missing = shell.run("dir nothing-here")
+    assert not missing.ok and "File Not Found" in missing.text
+    assert shell.run("mkdir dir && echo made").ok  # only the command is replaced, not the word
+    unknown = shell.run("lsx -la")
+    assert not unknown.ok and "shell=powershell" in unknown.text
+    bash = Path(r"C:\Program Files\Git\usr\bin\ls.exe")
+    if bash.is_file():  # the Unix tools of Git cannot start in a container, and end without a word
+        silent = shell.run(f'"{bash}"')
+        assert not silent.ok and "could not start in this closed-off place" in silent.text
+    assert "a.txt" in shell.run("ls", "powershell").text  # it is still in src
+
+
+PATCH = """*** Begin Patch
+*** Update File: src/sums.py
+@@ def add(a, b):
+-    return a - b
++    return a + b
+@@
+ def double(a):
+-    return a
++    return a * 2
+*** Add File: notes/new.txt
++first
++second
+*** Delete File: old.txt
+*** End Patch"""
+SUMS = "def add(a, b):\n    return a - b\n\n\ndef double(a):\n    return a\n"
+
+
+def test_a_patch_changes_adds_and_deletes_files_or_does_nothing(ws):
+    commit(ws[0], {"src/sums.py": SUMS, "old.txt": "x\n"})
+    tools = Toolbox(ws[0], Permissions(frozenset({"read_file", "apply_patch"}), ("**",)), Actions(None, None))
+    assert "apply_patch" in {s.name for s in tools.specs}
+    done = tools.execute("apply_patch", {"patch": PATCH})
+    assert done.ok and "deleted old.txt" in done.text and "saved src/sums.py" in done.text, done.text
+    assert (ws[0] / "src/sums.py").read_text() == SUMS.replace("a - b", "a + b").replace("return a\n", "return a * 2\n")
+    assert (ws[0] / "notes/new.txt").read_text() == "first\nsecond\n" and not (ws[0] / "old.txt").exists()
+    # As a shell would have been given it, with another name for the argument, and with a part that does not fit.
+    wrapped = (
+        "apply_patch <<'EOF'\n*** Begin Patch\n*** Update File: src/sums.py\n@@\n"
+        "-    return a * 2\n+    return 2 * a\n*** End Patch\nEOF"
+    )
+    assert tools.execute("apply_patch", {"input": wrapped}).ok and "2 * a" in (ws[0] / "src/sums.py").read_text()
+    before = (ws[0] / "src/sums.py").read_text()
+    bad = PATCH.replace("*** Delete File: old.txt", "*** Update File: notes/new.txt\n@@\n-third\n+3")
+    refused = tools.execute("apply_patch", {"patch": bad})
+    assert not refused.ok and "does not fit" in refused.text and "Nothing was changed." in refused.text
+    assert (ws[0] / "src/sums.py").read_text() == before  # not even the parts that would have fitted
+    assert "not a patch" in tools.execute("apply_patch", {"patch": "return a + b"}).text
+    assert not tools.execute("apply_patch", {"patch": PATCH.replace("src/sums.py", "../outside.py")}).ok
+    only_some = Toolbox(ws[0], Permissions(frozenset({"apply_patch"}), ("docs/**",)), Actions(None, None))
+    assert "You may not change" in only_some.execute("apply_patch", {"patch": PATCH}).text
+    others = Toolbox(ws[0], Permissions(frozenset({"read_file", "write_file"}), ("**",)), Actions(None, None))
+    assert (
+        "apply_patch" not in {s.name for s in others.specs} and not others.execute("apply_patch", {"patch": PATCH}).ok
+    )
+
+
+def test_a_file_is_read_by_a_range_of_lines_too(ws):
+    commit(ws[0], {"long.txt": "".join(f"line {n}\n" for n in range(1, 301))})
+    tools = box(ws[0])
+    part = tools.execute("read_file", {"path": "long.txt", "lines": "120-122"}).text
+    assert [line.split("\t")[1] for line in part.splitlines()[:3]] == ["line 120", "line 121", "line 122"]
+    assert "Read on with start=123" in part
+    assert tools.execute("read_file", {"path": "long.txt", "start": "299:300"}).text.count("\n") == 1
+    assert "line 5" in tools.execute("read_file", {"path": "long.txt", "start": "5", "lines": "2"}).text
+    assert not tools.execute("read_file", {"path": "long.txt", "lines": "a few"}).ok
 
 
 def test_the_todo_list_is_saved_whole(broker, ws):

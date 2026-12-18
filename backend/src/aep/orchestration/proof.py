@@ -36,6 +36,8 @@ blockquote { margin: .5rem 0; padding: .75rem 1rem; background: var(--soft); bor
 table { width: 100%; border-collapse: collapse; margin: .5rem 0; }
 th, td { text-align: left; vertical-align: top; padding: .5rem .75rem .5rem 0; border-bottom: 1px solid var(--line); }
 th { font-weight: 600; color: var(--quiet); font-size: .875rem; } td.result { white-space: nowrap; width: 9rem; }
+pre { margin: .25rem 0 .75rem; padding: .5rem .75rem; background: var(--soft); border-radius: 6px; overflow-x: auto;
+  font: .8rem/1.4 Consolas, monospace; white-space: pre-wrap; max-height: 16rem; }
 code { font-family: Consolas, monospace; font-size: .9em; } img { max-width: 100%; border: 1px solid var(--line); }
 .good { color: var(--good); } .bad { color: var(--bad); } .open { color: var(--open); } strong { font-weight: 600; }
 .wide { overflow-x: auto; } @media print { body { padding: 0; } tr { break-inside: avoid; } }
@@ -59,18 +61,24 @@ def _table(header: list[str], rows: list[list[str]]) -> str:
     return f'<div class="wide"><table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table></div>'
 
 
+def _evidence(c: dict[str, Any]) -> str:
+    """The calls that the verify agent named for its judgement, with the recorded output. Its judgement is shown as
+    it made it, also when it named none: the page then says so."""
+    said = f'<p class="quiet">{escape(c["evidence"] or "Nothing was said about it.")}</p>'
+    cited = c.get("cited") or []
+    if not cited:
+        return said + '<p><strong class="open">No evidence</strong></p>'
+    shown = "".join(
+        f"<p><code>{escape(str(call['input']))}</code></p>"
+        f"<pre>{escape(str(call['output']).strip() or '(no output)')}</pre>"
+        for call in cited
+    )
+    return said + shown
+
+
 def _criteria(criteria: list[dict[str, Any]]) -> str:
-    rows = []
-    for c in criteria:
-        kind, _, tests = str(c["evidence"] or "").partition(": ")
-        named = kind in ("Passed", "Failed")
-        test = (
-            f"<code>{escape(tests)}</code>"
-            if named
-            else f'<span class="quiet">{escape(c["evidence"] or "None")}</span>'
-        )
-        rows.append([escape(f"{c['number']}. {c['statement']}"), test, _result(c["status"])])
-    return _table(["What has to be true", "Test", "Result"], rows)
+    rows = [[escape(f"{c['number']}. {c['statement']}"), _evidence(c), _result(c["status"])] for c in criteria]
+    return _table(["What has to be true", "Evidence", "Result"], rows)
 
 
 def render_proof(data: dict[str, Any], picture: bytes | None = None) -> str:
@@ -124,9 +132,11 @@ def render_proof(data: dict[str, Any], picture: bytes | None = None) -> str:
         items += [f"{f['path']}: {f['message']}" for f in findings]
         parts.append("<h2>Open points</h2><ul>" + "".join(f"<li>{escape(i)}</li>" for i in items) + "</ul>")
     parts.append(
-        "<h2>How to read this</h2><p>The results come from tests that were really run on the commit above. Language "
-        "models wrote the program and the tests, so a misunderstanding can be in both. Requirements about quality, "
-        "such as speed, were not measured.</p><p class=quiet>Made by Sonio.</p>"
+        "<h2>How to read this</h2><p>Every result is the judgement of the verify agent, a language model that built "
+        "and used the software at the commit above. Under each one are the commands that it named, with the output "
+        "that Sonio recorded when they ran. Sonio itself judges nothing: where it says no evidence, the verify agent "
+        "named no command for its judgement. Requirements about quality, such as speed, were not measured.</p>"
+        "<p class=quiet>Made by Sonio.</p>"
     )
     title = escape(f"Proof report: {data['title']}")
     policy = "default-src 'none'; style-src 'unsafe-inline'; img-src data:"

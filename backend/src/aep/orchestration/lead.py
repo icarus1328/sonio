@@ -39,8 +39,10 @@ from aep.database.models import (
     Project,
     Requirement,
     Task,
+    ToolCall,
     Workflow,
 )
+from aep.database.session import Database
 from aep.domain.errors import (
     AepError,
     BudgetUsedUp,
@@ -52,6 +54,7 @@ from aep.domain.errors import (
 )
 from aep.domain.states import TaskState, Verdict
 from aep.git_integration.repository import GitRepository
+from aep.model_runtime.registry import edit_format
 from aep.model_runtime.types import ToolSpec
 from aep.orchestration.context import RunContext, render_files, render_tree
 from aep.orchestration.places import Places
@@ -121,8 +124,15 @@ _JUDGE = ToolSpec(
             "criterion": {"type": "integer", "description": "The number of the criterion"},
             "confirmed": {"type": "boolean", "description": "true only if you saw it work in this session"},
             "evidence": {"type": "string", "description": "What you ran and what came out"},
+            "calls": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "The tool calls of this session that show it: for each one the command, address or "
+                "file, exactly as you gave it to the tool. The report prints them with the output that was recorded. "
+                "Without them the report says 'no evidence' next to your judgement.",
+            },
         },
-        "required": ["criterion", "confirmed", "evidence"],
+        "required": ["criterion", "confirmed", "evidence", "calls"],
     },
 )
 _CRITERIA = ToolSpec(
@@ -144,6 +154,48 @@ def read_verification(summary: str, numbers: list[int]) -> dict[int, tuple[bool,
         if int(number) in found:
             found[int(number)] = (word.lower() == "confirmed", text.strip() or word)
     return found
+
+
+_NO_EVIDENCE = frozenset({"judge", "finish", "todo"})
+
+
+def _names(wanted: str, given: str) -> bool:
+    """Whether an agent means this call. It may leave out a part, such as the folder it changed to first."""
+    return wanted == given or (min(len(wanted), len(given)) >= 8 and (wanted in given or given in wanted))
+
+
+def cited_calls(db: Database, run_id: str, named: list[str]) -> tuple[list[dict[str, Any]], list[str], list[str]]:
+    """The recorded tool calls of an agent that it names as evidence: what it gave the tool and what came back.
+
+    Also what it named without having called it, and everything that it did call. The output is the recorded one,
+    not what the agent says came out.
+    """
+
+    def plain(text: str) -> str:
+        return " ".join(text.split()).lower()
+
+    with db.session() as s:
+        calls = list(s.scalars(select(ToolCall).where(ToolCall.agent_run_id == run_id).order_by(ToolCall.created_at)))
+    given = [
+        (call, value.split("... [")[0] if value.endswith("chars]") else value)  # long arguments are stored shortened
+        for call in calls
+        if call.tool not in _NO_EVIDENCE
+        for value in call.arguments.values()
+        if isinstance(value, str) and value.strip()
+    ]
+    found: list[dict[str, Any]] = []
+    unknown: list[str] = []
+    for name in named:
+        wanted = plain(name)
+        same = [(call, value) for call, value in given if _names(wanted, plain(value))]
+        if not same:
+            unknown.append(name)
+            continue
+        call, value = same[-1]  # the last time it ran this
+        entry = {"tool": call.tool, "input": value[:300], "output": call.result[:1200], "ok": call.ok}
+        if entry not in found:
+            found.append(entry)
+    return found, unknown, [f"{call.tool}: {value[:160]}" for call, value in given]
 
 
 class LeadNodes:
@@ -190,11 +242,12 @@ class LeadNodes:
         """The verify agent judges the result, and the lead fixes what it finds, until it is content or gives up."""
         ctx = self._s.context(state)
         found: dict[int, tuple[bool, str]] = {}
+        cited: dict[int, list[dict[str, Any]]] = {}
         report = ""
         for attempt in range(self._s.max_repair_attempts + 1):
             ctx.repo.commit_all("Work that was not committed before the verification")
             criteria = self._s.requirements(ctx)[1]
-            report, judged = self._ask_verifier(ctx, criteria, found)
+            report, judged, cited = self._ask_verifier(ctx, criteria, found)
             # What it recorded with its tool counts. Its words are read only for what it did not record.
             found = {**read_verification(report, [c.number for c in criteria]), **judged}
             missing = [c for c in criteria if not found[c.number][0]]
@@ -228,6 +281,9 @@ class LeadNodes:
                 ok, evidence = found.get(criterion.number, (False, "Not checked."))
                 criterion.status = Verdict.VERIFIED if ok else Verdict.NOT_VERIFIED
                 criterion.evidence = f"Verify agent: {evidence}"[:2000]
+                # The calls it named, as they were recorded. None changes nothing about its judgement: the report
+                # then says that there is no evidence for it.
+                criterion.cited = cited.get(criterion.number, [])
             check = {
                 "name": "verify agent",
                 "status": "passed" if overall is Verdict.VERIFIED else "failed",
@@ -280,6 +336,7 @@ class LeadNodes:
                     "statement": c.statement,
                     "status": c.status,
                     "evidence": c.evidence,
+                    "cited": c.cited or [],
                 }
                 for c in criteria
             ],
@@ -318,11 +375,12 @@ class LeadNodes:
     def _lead(self, ctx: RunContext, purpose: str, prompt: str) -> None:
         model = self._model(ctx, LEAD)
         with self._s.agents.session(LEAD, Activity.LEAD, purpose, ctx.scope(), ctx.cancelled, model) as agent:
-            extra: Extra = {
+            extra: dict[str, Any] = {
                 _TASKS.name: (_TASKS, lambda given: self._hand_out(ctx, given)),
                 _MERGE.name: (_MERGE, lambda given: self._merge_task(ctx, given)),
-                _CRITERIA.name: (_CRITERIA, lambda given: self._set_criteria(ctx, given)),
             }
+            if not self._s.stage(ctx):  # in a stage, the scenarios of the requirement are the criteria, and stay
+                extra[_CRITERIA.name] = (_CRITERIA, lambda given: self._set_criteria(ctx, given))
             agent.summary = self._work(ctx, agent, prompt, None, extra)
         ctx.repo.commit_all(purpose)
 
@@ -649,11 +707,13 @@ class LeadNodes:
 
     def _ask_verifier(
         self, ctx: RunContext, criteria: list[AcceptanceCriterion], before: dict[int, tuple[bool, str]]
-    ) -> tuple[str, dict[int, tuple[bool, str]]]:
-        """Its report, and what it recorded for single criteria."""
+    ) -> tuple[str, dict[int, tuple[bool, str]], dict[int, list[dict[str, Any]]]]:
+        """Its report, what it recorded for single criteria, and the calls it named as evidence for each."""
         listed = "\n".join(f"AC {c.number}: {c.statement}" for c in criteria)
         numbers = {c.number for c in criteria}
         judged: dict[int, tuple[bool, str]] = {}
+        cited: dict[int, list[dict[str, Any]]] = {}
+        run: list[str] = []  # the agent run, once it exists
 
         def judge(given: dict[str, Any]) -> ToolResult:
             try:
@@ -671,8 +731,24 @@ class LeadNodes:
             if not evidence:
                 return ToolResult(False, "Say what you ran and what came out.")
             judged[number] = (bool(confirmed), evidence[:1500])
+            named = [str(c) for c in given.get("calls") or [] if str(c).strip()]
+            cited[number], unknown, made = cited_calls(self._s.db, run[0], named)
             left = sorted(numbers - judged.keys())
-            return ToolResult(True, f"Recorded. Still to judge: {left}." if left else "Recorded. All are judged.")
+            text = f"Recorded. Still to judge: {left}." if left else "Recorded. All are judged."
+            # Its judgement stands either way. It only learns what the report will show, and can call again.
+            if unknown:
+                text += (
+                    "\nThese are not among the calls you made in this session, so they are not shown as evidence: "
+                    + "; ".join(u[:120] for u in unknown)
+                    + ".\nYour calls were:\n"
+                    + "\n".join(f"- {m}" for m in made[-20:])
+                )
+            if not cited[number]:
+                text += (
+                    f"\nThe report will say 'no evidence' for criterion {number}. To change that, call judge for it "
+                    "again and give in `calls` the commands exactly as you ran them."
+                )
+            return ToolResult(True, text)
 
         earlier = ""
         if open_ := [f"AC {n}: {text}" for n, (ok, text) in sorted(before.items()) if not ok]:
@@ -702,9 +778,10 @@ class LeadNodes:
                 f"{render_files(ctx.workspace, shown, 6000)}\n\n{earlier}"
                 f"Verify this software. Build it, start it, use it and run its tests yourself. {form}"
             )
+            run.append(agent.run_id)
             extra: Extra = {_JUDGE.name: (_JUDGE, judge)} if criteria else {}
             agent.summary = self._work(ctx, agent, prompt, None, extra)
-            return agent.summary, judged
+            return agent.summary, judged, cited
 
     # Tools
 
@@ -713,7 +790,10 @@ class LeadNodes:
     ) -> str:
         """Let an agent work with its tools until it says that it is done. Nothing here counts its steps."""
         writes = "write_file" in agent.definition.tools
-        permissions = Permissions(frozenset(agent.definition.tools), ("**",) if writes else ())
+        offered = frozenset(agent.definition.tools)
+        if writes and edit_format(agent.model) == "patch":
+            offered |= {"apply_patch"}  # the way of changing files that this model was trained on
+        permissions = Permissions(offered, ("**",) if writes else ())
         keep = permissions.may_write if writes else None
         shell = AgentShell(self._s.broker, ctx.workspace, ctx.scope(task_id), ctx.cancelled, agent.run_id, keep)
 

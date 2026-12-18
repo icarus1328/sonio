@@ -13,6 +13,9 @@ from aep.execution.paths import PROTECTED, is_secret, resolve_in_workspace
 from aep.git_integration.repository import GitRepository
 from aep.model_runtime.types import ToolSpec
 from aep.testing.python_toolchain import python_syntax_problem
+from aep.tools.patch import PatchError
+from aep.tools.patch import apply as apply_patch
+from aep.tools.patch import parse as parse_patch
 
 _MAX_READ_CHARS = 60_000
 _READ_LINES = 600
@@ -20,6 +23,7 @@ _MAX_FILES = 300
 _MAX_WRITE_CHARS = 200_000
 _MAX_MATCHES = 60
 _MAX_EARLY_FINISHES = 2
+_RANGE = re.compile(r"(\d+)\s*(?:-|:|\.\.|,|to)\s*(\d+)")
 
 
 def _spec(name: str, description: str, optional: tuple[str, ...] = (), **properties: str) -> ToolSpec:
@@ -46,7 +50,7 @@ SPECS = {
             optional=("start", "lines"),
             path="File path from the project root",
             start="The first line to read. Default 1",
-            lines="How many lines to read. Default 600",
+            lines="How many lines to read, default 600. Or a range of lines such as 120-200",
         ),
         _spec(
             "search",
@@ -82,6 +86,16 @@ SPECS = {
             "code really does, instead of working things out in your head. It runs where your commands run, so it "
             "reaches a server that you started.",
             code="The script, as if it were a file in the project root. Print what you want to know",
+        ),
+        _spec(
+            "apply_patch",
+            "Change, create and delete files with one patch. It starts with the line *** Begin Patch and ends with "
+            "*** End Patch. Between them, each file has a line *** Update File: path, *** Add File: path or "
+            "*** Delete File: path. Under Update File, a part starts with @@ (optionally followed by a line above the "
+            "change, such as the head of its function), then lines of the file with a space in front, lines to remove "
+            "with - and lines to add with +. Every line of an added file starts with +. Either the whole patch is "
+            "applied or nothing.",
+            patch="The whole patch, from *** Begin Patch to *** End Patch",
         ),
         _spec("finish", "Report that the task is done.", summary="What you did, in one or two sentences"),
     ]
@@ -276,9 +290,14 @@ class Toolbox:
         if not target.is_file():
             return ToolResult(False, f"{path} does not exist. Use find_files to see what is there.")
         try:
-            first, count = max(int(start or 1), 1), max(int(lines or _READ_LINES), 1)
+            # A range such as 1-200 or 1:200, in either argument, is what many models write.
+            if span := next((m for v in (lines, start) if (m := _RANGE.fullmatch(v.strip()))), None):
+                first = max(int(span[1]), 1)
+                count = max(int(span[2]) - first + 1, 1)
+            else:
+                first, count = max(int(start or 1), 1), max(int(lines or _READ_LINES), 1)
         except ValueError:
-            return ToolResult(False, "start and lines are whole numbers.")
+            return ToolResult(False, "start and lines are whole numbers, or lines is a range such as 120-200.")
         text = target.read_text("utf-8", errors="replace").splitlines()
         if not text:
             return ToolResult(True, "(the file is empty)")
@@ -363,6 +382,46 @@ class Toolbox:
         if problem := self._actions.syntax_problem(relative, content):
             return ToolResult(False, f"{relative} was saved but has {problem}")
         return ToolResult(True, f"Saved {relative} ({content.count(chr(10)) + 1} lines).{note}")
+
+    def _apply_patch(self, patch: str) -> ToolResult:
+        """Everything is worked out first, and written only if every part fits and may be written."""
+        try:
+            changes = parse_patch(strip_code_fence(patch))
+            writes: list[tuple[Path, str, str]] = []
+            deletes: list[tuple[Path, str]] = []
+            for change in changes:
+                target, relative = self._check_write(change.path)
+                if change.kind == "add":
+                    content = "\n".join(change.content) + "\n"
+                    if len(content) > _MAX_WRITE_CHARS:
+                        raise PatchError(f"{relative} is too long. Split it into smaller files.")
+                    writes.append((target, relative, content))
+                    continue
+                if not target.is_file():
+                    raise PatchError(f"{relative} does not exist. Use *** Add File: for a new file.")
+                if change.kind == "delete":
+                    deletes.append((target, relative))
+                    continue
+                content = apply_patch(target.read_text("utf-8"), change)
+                if change.move_to:
+                    moved, new_name = self._check_write(change.move_to)
+                    deletes.append((target, relative))
+                    target, relative = moved, new_name
+                writes.append((target, relative, content))
+        except PatchError as exc:
+            return ToolResult(False, f"{exc} Nothing was changed.")
+        done, problems = [], []
+        for target, relative in deletes:
+            target.unlink()
+            done.append(f"deleted {relative}")
+        for target, relative, content in writes:
+            saved = self._store(target, relative, content)
+            done.append(saved.text.removesuffix(".").replace("Saved", "saved", 1) if saved.ok else f"saved {relative}")
+            if not saved.ok:
+                problems.append(saved.text)
+        self._unchanged_result = None
+        text = "Applied: " + "; ".join(done) + "."
+        return ToolResult(not problems, text + "".join(f"\n{p}" for p in problems))
 
     def _run_tests(self) -> ToolResult:
         if self._unchanged_result:

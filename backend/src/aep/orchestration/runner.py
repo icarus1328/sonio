@@ -13,7 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from aep.config import Settings
-from aep.database.models import AgentRun, Approval, Project, Stage, Workflow, utcnow
+from aep.database.models import AcceptanceCriterion, AgentRun, Approval, Project, Stage, Workflow, utcnow
 from aep.database.session import Database
 from aep.domain.errors import (
     AepError,
@@ -219,8 +219,12 @@ class WorkflowRunner:
                 self._events.emit("build.waiting", exc.message, Scope(project_id=project_id), level="warning")
         return merged
 
-    def continue_build(self, project_id: str) -> Workflow | None:
-        """Start the next stage of an application: the first that is not built, or whose work failed or was stopped."""
+    def continue_build(self, project_id: str, again: bool = False) -> Workflow | None:
+        """Start the next stage of an application: the first that is not built, or whose work failed or was stopped.
+
+        `again` builds a stage anew that is finished but was not merged, because not everything was confirmed. Its
+        earlier work stays on its own branch.
+        """
         try:
             with self._db.session() as s:
                 project = s.get(Project, project_id)
@@ -232,6 +236,8 @@ class WorkflowRunner:
                 for stage in stages:
                     last = s.get(Workflow, stage.workflow_id) if stage.workflow_id else None
                     if last is None or last.status in (W.FAILED, W.CANCELLED):
+                        break
+                    if again and last.status == W.COMPLETED and not last.merged_commit:
                         break
                     if last.status != W.COMPLETED:
                         raise ConflictError(f"Stage {stage.number} is still being built.")
@@ -255,21 +261,27 @@ class WorkflowRunner:
         return workflow
 
     def _after_stage(self, workflow_id: str) -> None:
-        """Merge a finished stage and go on with the next one, unless somebody has to look at it first."""
+        """Merge a stage in which everything was confirmed, and go on with the next one. Any other stage waits for
+        the developer, who is told what was not confirmed: whether such work is good enough is not for Sonio to say."""
         with self._db.session() as s:
             workflow = self._get(s, workflow_id)
             stage = s.scalar(select(Stage).where(Stage.workflow_id == workflow_id))
             if stage is None or workflow.status != W.COMPLETED or workflow.merged_commit:
                 return
-            new = s.get_one(Project, workflow.project_id).origin == "new"
             scope, verdict, number = self._scope(workflow), workflow.verdict, stage.number
-        usable = [Verdict.VERIFIED, *([Verdict.PARTIALLY_VERIFIED] if new else [])]
-        if verdict not in usable:
+            criteria = select(AcceptanceCriterion).where(AcceptanceCriterion.workflow_id == workflow_id)
+            unconfirmed = [
+                {"number": c.number, "statement": c.statement, "evidence": c.evidence}
+                for c in s.scalars(criteria.order_by(AcceptanceCriterion.number))
+                if c.status != Verdict.VERIFIED
+            ]
+        if verdict != Verdict.VERIFIED:
+            listed = "".join(f"\nAC {c['number']}: {c['statement']}" for c in unconfirmed)
             message = (
-                f"Stage {number} ended as {str(verdict).replace('_', ' ').lower()}. Look at it. The build goes on when "
-                "you merge it, or builds this stage again when you choose Continue."
+                f"Stage {number} ended as {str(verdict).replace('_', ' ').lower()} and was not merged. Your decision: "
+                f"merge it as it is, or build the stage again. Not confirmed:{listed or ' see the report.'}"
             )
-            self._events.emit("build.waiting", message, scope, level="warning")
+            self._events.emit("build.waiting", message, scope, level="warning", unconfirmed=unconfirmed)
             return
         try:
             self.accept(workflow_id)

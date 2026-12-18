@@ -1,5 +1,6 @@
 """The model registry: discovered models, their settings, and which role uses which."""
 
+import re
 from typing import Any
 
 from sqlalchemy import func, select
@@ -37,6 +38,16 @@ _EDITABLE = {
 
 
 _PRICES = ("price_input", "price_output", "price_cache_read", "price_cache_write")
+EDIT_FORMATS = ("replace", "patch")
+_PATCHES = re.compile(r"(gpt|codex|o\d)", re.IGNORECASE)  # OpenAI's models, also the open ones such as gpt-oss
+
+
+def edit_format(model: ModelConfiguration) -> str:
+    """How this model changes files: by replacing an exact text, or also with patches in the format that OpenAI's
+    models are trained on. The developer can set it for a model; otherwise the name of the model decides."""
+    if model.edit_format in EDIT_FORMATS:
+        return str(model.edit_format)
+    return "patch" if _PATCHES.match(model.model_ref.rsplit("/", 1)[-1]) else "replace"
 
 
 def _is_untouched(row: ModelConfiguration) -> bool:
@@ -293,6 +304,10 @@ class ModelRegistry:
             if not isinstance(value, bool):
                 raise InvalidInputError("use_skills must be true or false.")
             return
+        if key == "edit_format":
+            if value is not None and value not in EDIT_FORMATS:
+                raise InvalidInputError(f"edit_format is one of: {', '.join(EDIT_FORMATS)}.")
+            return
         if key in _PRICES:
             if value is not None and not 0 <= value <= 100_000:
                 raise InvalidInputError("A price is in US dollars for a million tokens, and not negative.")
@@ -310,7 +325,11 @@ class ModelRegistry:
             raise InvalidInputError(f"{row.model_ref} supports at most {row.max_context} tokens.")
 
     def recommendation(self) -> dict[str, Any] | None:
-        """The installed local model with the best measured score; speed breaks ties."""
+        """The installed local model with the best measured score; speed breaks ties.
+
+        Only one that runs on the graphics card alone, if there is any: a model that spills over into the main memory
+        is several times slower, whatever its score.
+        """
         with self._db.session() as s:
             latest = (
                 select(ModelEvaluation.model_id, func.max(ModelEvaluation.created_at).label("at"))
@@ -319,16 +338,17 @@ class ModelRegistry:
                 .subquery()
             )
             same = (latest.c.model_id == ModelEvaluation.model_id) & (latest.c.at == ModelEvaluation.created_at)
-            row = s.execute(
+            rows = s.execute(
                 select(ModelEvaluation, ModelConfiguration)
                 .join(latest, same)
                 .join(ModelConfiguration, ModelConfiguration.id == ModelEvaluation.model_id)
                 .where(ModelConfiguration.installed, ModelConfiguration.supports_tools)
                 .where(ModelConfiguration.provider.not_in(PRESETS))
                 .order_by(ModelEvaluation.score.desc(), ModelEvaluation.tokens_per_second.desc().nulls_last())
-                .limit(1)
-            ).first()
-        if row is None:
+            ).all()
+        if not rows:
             return None
-        evaluation, model = row
+        now = snapshot()
+        fits = [row for row in rows if self._fit(row[1], now).placement == "gpu"]
+        evaluation, model = (fits or rows)[0]
         return {"model_id": model.id, "model_ref": model.model_ref, "score": evaluation.score}

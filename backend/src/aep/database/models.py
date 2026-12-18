@@ -145,6 +145,8 @@ class AcceptanceCriterion(_Id, Base):
     statement: Mapped[str]
     status: Mapped[str] = mapped_column(default=Verdict.NOT_VERIFIED)
     evidence: Mapped[str | None]
+    # The tool calls that the verify agent named for its judgement, as they were recorded: tool, input, output, ok.
+    cited: Mapped[list[Any]] = mapped_column(default=list, server_default=text("'[]'::jsonb"))
     __table_args__ = (
         UniqueConstraint("workflow_id", "number"),
         CheckConstraint(_in("status", Verdict), name="status"),
@@ -458,6 +460,7 @@ class ModelConfiguration(_Id, Base):
     price_output: Mapped[float | None] = mapped_column(Float)
     price_cache_read: Mapped[float | None] = mapped_column(Float)
     price_cache_write: Mapped[float | None] = mapped_column(Float)
+    edit_format: Mapped[str | None]  # replace | patch: how it changes files. None: by its name, see registry
     installed: Mapped[bool] = mapped_column(default=True)
     __table_args__ = (UniqueConstraint("provider", "model_ref"),)
 

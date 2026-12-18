@@ -11,7 +11,7 @@ import re
 import shutil
 import zlib
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from aep.domain.errors import AepError, OperationCancelled, PolicyViolationError
@@ -33,6 +33,21 @@ class AgentCommit:
     tree: str | None  # what it committed, if that could be read
 
 
+Sig = tuple[int, int]  # size and time of the last change of a file
+
+
+@dataclass
+class Synced:
+    """What one agent's shell last saw: every file of the project, in the project and in the copy.
+
+    With it, a file that a program of the agent wrote in the copy is told apart from one that the agent changed in
+    the project. Without it, or for another shell, the copy is made equal to the project again.
+    """
+
+    files: dict[str, tuple[Sig, Sig]] = field(default_factory=dict)
+    known: bool = False  # only after the first time the copy was made equal
+
+
 class Sandbox:
     def __init__(self, root: Path) -> None:
         self.root = root
@@ -48,8 +63,14 @@ class Sandbox:
         _delete(self.home / "Packages")  # where Windows makes the folder for temporary files of a container
         (self.home / "tmp").mkdir()
 
-    def update(self, workspace: Path, cancelled: Callable[[], bool]) -> None:
-        """Make the copy equal to the project. What Git ignores stays, such as compiled files and packages."""
+    def update(self, workspace: Path, cancelled: Callable[[], bool], seen: Synced | None = None) -> None:
+        """Make the copy equal to the project. What Git ignores stays, such as compiled files and packages.
+
+        With `seen`, the commands of one agent follow each other. What its programs wrote in the copy since the last
+        command then stays, such as the data file of a server: only what changed in the project is copied again.
+        """
+        old = seen.files if seen and seen.known else None
+        new: dict[str, tuple[Sig, Sig]] = {}
         packages: list[str] = []
         for entry, relative in entries(workspace, packages):
             if cancelled():
@@ -57,16 +78,27 @@ class Sandbox:
             target = self.files / relative
             if entry.is_dir():
                 _real_folder(target)
-            elif is_link(str(target)) or not target.is_file() or not _same(Path(entry.path), target):
+                continue
+            project, before = _sig(Path(entry.path)), (old or {}).get(relative)
+            if before and before[0] == project and self._plain(target) and _sig(target) != before[1]:
+                new[relative] = before  # a program wrote it, and the project has not changed since
+                continue
+            if is_link(str(target)) or not target.is_file() or not _same(Path(entry.path), target):
                 _delete(target)  # never written into, because it could be a link
                 shutil.copy2(entry.path, target)
+            new[relative] = (project, _sig(target))
         for relative in packages:  # installed by the platform itself, for JavaScript
             _delete(self.files / relative)
             link_packages((workspace / relative).resolve(), self.files / relative)
         for relative in self._new(workspace):
-            _delete(self.files / relative)
+            # A file that a program made stays for the agent's next commands. One that was in the project is gone
+            # because the agent deleted it there.
+            if old is None or relative in old or not self._plain(self.files / relative):
+                _delete(self.files / relative)
+        if seen:
+            seen.files, seen.known = new, True
 
-    def bring_back(self, workspace: Path, allowed: Callable[[str], bool]) -> list[str]:
+    def bring_back(self, workspace: Path, allowed: Callable[[str], bool], seen: Synced | None = None) -> list[str]:
         """Take over the files that a command made or changed. Returns their paths."""
         taken: list[str] = []
 
@@ -86,8 +118,11 @@ class Sandbox:
                     "packages and compiled files into .gitignore."
                 )
             target.parent.mkdir(parents=True, exist_ok=True)
+            mark = _sig(source)  # before it is read: what a program writes meanwhile is seen the next time
             shutil.copyfile(source, target)
             taken.append(relative)
+            if seen:
+                seen.files[relative] = (_sig(target), mark)
 
         for entry, relative in entries(workspace, []):
             inside = self.files / relative
@@ -266,6 +301,11 @@ class Sandbox:
     def remove(self) -> None:
         if self.root.exists():
             remove_tree(self.root)
+
+
+def _sig(path: Path) -> Sig:
+    found = path.stat()
+    return found.st_size, found.st_mtime_ns
 
 
 def _same(a: Path, b: Path) -> bool:

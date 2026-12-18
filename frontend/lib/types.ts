@@ -46,6 +46,7 @@ export interface Decision {
 export interface BuildStage {
   number: number; title: string; criteria: number; workflow_id: string | null;
   status: string | null; verdict: string | null; merged: boolean;
+  unconfirmed?: { number: number; statement: string; evidence: string | null }[];
 }
 export interface ProjectDetail extends Project {
   workspace: string;
@@ -56,6 +57,7 @@ export interface ProjectDetail extends Project {
 export interface Requirement { id: string; number: number; kind: string; title: string; description: string }
 export interface Criterion {
   id: string; requirement_id: string; number: number; statement: string; status: Verdict; evidence: string | null;
+  cited?: { tool: string; input: string; output: string; ok: boolean }[];
 }
 export interface Task {
   id: string; milestone_id: string | null; number: number; kind: string; title: string; description: string;
@@ -142,6 +144,7 @@ export interface Model {
   cloud: string | null; // the name of the provider, if it does not run on this computer
   // US dollars for a million tokens, as set here. null: the list price
   price_input: number | null; price_output: number | null; price_cache_read: number | null; price_cache_write: number | null;
+  edit_format: "replace" | "patch" | null; edits_with: "replace" | "patch";
   list_price: { input: number; output: number; cache_read: number; cache_write: number } | null;
   fit: { placement: string; required_mb: number | null; message: string };
   loaded: { total_bytes: number; gpu_bytes: number; context_length: number | null } | null;

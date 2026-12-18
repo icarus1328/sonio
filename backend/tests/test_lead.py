@@ -16,6 +16,7 @@ from aep.database.models import (
     AcceptanceCriterion,
     AgentRun,
     ChangeSet,
+    Deliverable,
     Event,
     Evidence,
     ModelCall,
@@ -25,10 +26,12 @@ from aep.database.models import (
     TestRun,
     Workflow,
 )
-from aep.domain.errors import ProviderUnavailableError
+from aep.domain.errors import ConflictError, ProviderUnavailableError
 from aep.git_integration.repository import GitRepository
 from aep.model_runtime.types import ToolInvocation
 from aep.orchestration.lead import read_verification
+from aep.orchestration.proof import render_proof
+from aep.orchestration.report import render_report
 from aep.orchestration.stages import split_into_stages
 
 network = pytest.mark.network
@@ -115,8 +118,10 @@ def test_a_lead_does_small_work_alone_and_the_verify_agent_decides(make, provide
     provider.script(
         VERIFIER,
         call("run_command", command="add.bat 2 3"),
-        call("judge", criterion=7, confirmed=True, evidence="x"),  # refused: there is no such criterion
-        call("judge", criterion=1, confirmed=True, evidence="add.bat 2 3 printed 5"),
+        call("judge", criterion=7, confirmed=True, evidence="x", calls=[]),  # refused: there is no such criterion
+        # Recorded, and it is told that the report will show no evidence: it never ran this.
+        call("judge", criterion=1, confirmed=True, evidence="add.bat 2 3 printed 5", calls=["python test_add.py"]),
+        call("judge", criterion=1, confirmed=True, evidence="add.bat 2 3 printed 5", calls=["add.bat 2 3"]),
         says("Everything works."),  # its judgement is what it recorded, however it words its report
     )
     project = c.projects.create("Sums")  # no language: every technology is chosen by the agents
@@ -128,6 +133,10 @@ def test_a_lead_does_small_work_alone_and_the_verify_agent_decides(make, provide
     criteria = rows(c, AcceptanceCriterion, wf.id)
     assert [(x.statement, x.status) for x in criteria] == [("add 2 3 prints 5", "VERIFIED")]
     assert criteria[0].evidence == "Verify agent: add.bat 2 3 printed 5"
+    # The command that it named, with the output that was recorded when it ran, not with what it says came out.
+    (cited,) = criteria[0].cited
+    assert (cited["tool"], cited["input"], cited["ok"]) == ("run_command", "add.bat 2 3", True)
+    assert cited["output"].strip().startswith("5")
     assert rows(c, TestRun, wf.id) == [] and rows(c, Task, wf.id) == []  # the platform tested and planned nothing
     seen = [m.content for r in provider.requests for m in r.messages if m.role == "tool"]
     assert any(text.strip().startswith("5") or "\n5" in text for text in seen)  # the command really ran
@@ -136,7 +145,16 @@ def test_a_lead_does_small_work_alone_and_the_verify_agent_decides(make, provide
     assert any(text.strip().startswith("42") for text in seen)
     refused = [text for text in seen if "must be a list" in text]
     assert len(set(refused)) == 1 and len(refused) > 1 and "not a text. Call set_criteria again." in refused[0]
-    assert len(rows(c, ModelCall, wf.id)) == sum(r.inference_calls for r in rows(c, AgentRun, wf.id)) == 12
+    assert len(rows(c, ModelCall, wf.id)) == sum(r.inference_calls for r in rows(c, AgentRun, wf.id)) == 13
+    told = next(text for text in seen if "not among the calls you made" in text)
+    assert "python test_add.py" in told and "- run_command: add.bat 2 3" in told
+    assert "The report will say 'no evidence' for criterion 1" in told
+    report = next(f for f in repo.tracked_files() if f.startswith("docs/delivery/"))
+    written = (c.projects.workspace(project) / report).read_text("utf-8")
+    assert "**AC 1** (VERIFIED): \n\n`add.bat 2 3` (run_command)\n\n```\n5" in written
+    with c.db.session() as s:
+        page = render_proof(s.scalar(select(Deliverable).where(Deliverable.workflow_id == wf.id)).report)
+    assert "<code>add.bat 2 3</code></p><pre>5" in page and "No evidence" not in page
     lead = prompts(provider, LEAD)[0]
     assert "Build something that adds two numbers" in lead and "backend_engineer: Leibniz" in lead
     assert "This is a new, empty project." in lead
@@ -354,6 +372,46 @@ def test_an_application_is_built_story_by_story(make, provider):
     assert [x.statement for x in rows(c, AcceptanceCriterion, second)] == split_into_stages(DOCUMENT)[1].criteria
     later = prompts(provider, LEAD)[1]
     assert "this is stage 2" in later and "### 1. Subtract numbers (P2)" in later and "add.bat" in later
+
+
+@network
+def test_a_stage_that_is_not_confirmed_completely_waits_for_the_developer(make, provider):
+    c = make(max_repair_attempts=0)
+    provider.script(LEAD, write("add.bat", ADD), says("Adding works."))
+    provider.script(VERIFIER, says("AC 1: confirmed - 5", "AC 2: not confirmed - it printed nothing"))
+    provider.script(LEAD, write("sub.bat", ADD.replace("+", "-")), says("Subtracting works."))
+    provider.script(VERIFIER, says("AC 1: confirmed - 2"))
+    project = c.projects.create("Calculator")  # a new project: even there nothing is merged that was not confirmed
+    first = c.workflows.create(project.id, DOCUMENT)
+    assert wait(c, first.id).verdict == "PARTIALLY_VERIFIED"
+
+    def waiting():
+        with c.db.session() as s:
+            return s.scalar(select(Event).where(Event.project_id == project.id, Event.type == "build.waiting"))
+
+    end = time.monotonic() + 60
+    while waiting() is None and time.monotonic() < end:
+        time.sleep(0.1)
+    event = waiting()
+    assert "was not merged" in event.message and "AC 2: Given no numbers, when add is run" in event.message
+    assert [x["number"] for x in event.data["unconfirmed"]] == [2]
+    with c.db.session() as s:
+        assert s.get_one(Workflow, first.id).merged_commit is None
+        stages = list(s.scalars(select(Stage).where(Stage.project_id == project.id).order_by(Stage.number)))
+    assert stages[1].workflow_id is None  # the next stage did not start
+    with pytest.raises(ConflictError, match="finished but not merged"):
+        c.workflows.continue_build(project.id)
+    # The verify agent named no command for what it confirmed. Its judgement stands, and the reports say so.
+    criteria = {x.number: x for x in rows(c, AcceptanceCriterion, first.id)}
+    assert (criteria[1].status, criteria[1].cited) == ("VERIFIED", [])
+    with c.db.session() as s:
+        data = s.scalar(select(Deliverable).where(Deliverable.workflow_id == first.id)).report
+    assert "**AC 1** (VERIFIED): no evidence" in render_report(data)
+    assert '<strong class="open">No evidence</strong>' in render_proof(data)
+    c.workflows.accept(first.id)  # the developer decides that it is good enough: the build goes on
+    with c.db.session() as s:
+        second = s.scalar(select(Stage.workflow_id).where(Stage.project_id == project.id, Stage.number == 2))
+    assert second and wait(c, second).verdict == "VERIFIED"
 
 
 @network
