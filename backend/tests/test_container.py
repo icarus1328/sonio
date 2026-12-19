@@ -14,7 +14,6 @@ from aep.config import REPO_ROOT
 from aep.execution.access import ALL_CONTAINERS, Programs, base_python, grant, may_read
 from aep.execution.broker import ExecutionBroker, _owner
 from aep.observability.events import Scope
-from aep.testing.node_toolchain import NodeToolchain
 
 PYTHON = {"python": base_python()}
 ATTEMPT = """\
@@ -235,15 +234,3 @@ def test_java_finds_out_where_files_are(settings, db, events, make):
     finally:
         broker.forget(ws[0])
         broker.close()
-
-
-@pytest.mark.skipif(not shutil.which("node"), reason="needs Node.js")
-def test_the_check_of_javascript_works_in_a_container(broker, make):
-    """It is a file of the platform, which containers cannot open where it is."""
-    ws = make()
-    (ws[0] / "good.mjs").write_text("export const a = 1;")
-    [job] = NodeToolchain("javascript").builds(ws[0])
-    assert broker.run(ws[0], job.argv, job.programs, ws[1], "test").ok
-    (ws[0] / "bad.mjs").write_text("const = 1;")
-    result = broker.run(ws[0], job.argv, job.programs, ws[1], "test")
-    assert not result.ok and "bad.mjs" in result.output()

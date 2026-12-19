@@ -1,10 +1,11 @@
 """The model registry: discovered models, their settings, and which role uses which."""
 
+import re
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 
-from aep.database.models import ModelConfiguration, ModelEvaluation, RoleModel
+from aep.database.models import AgentDefinition, ModelConfiguration, RoleModel
 from aep.database.session import Database
 from aep.domain.errors import ConflictError, InvalidInputError, NotFoundError, ProviderError
 from aep.model_runtime.cloud import PRESETS
@@ -34,6 +35,19 @@ _EDITABLE = {
     "top_p": (0.01, 1.0),
     "gpu_layers": (0, 999),
 }
+
+
+_PRICES = ("price_input", "price_output", "price_cache_read", "price_cache_write")
+EDIT_FORMATS = ("replace", "patch")
+_PATCHES = re.compile(r"(gpt|codex|o\d)", re.IGNORECASE)  # OpenAI's models, also the open ones such as gpt-oss
+
+
+def edit_format(model: ModelConfiguration) -> str:
+    """How this model changes files: by replacing an exact text, or also with patches in the format that OpenAI's
+    models are trained on. The developer can set it for a model; otherwise the name of the model decides."""
+    if model.edit_format in EDIT_FORMATS:
+        return str(model.edit_format)
+    return "patch" if _PATCHES.match(model.model_ref.rsplit("/", 1)[-1]) else "replace"
 
 
 def _is_untouched(row: ModelConfiguration) -> bool:
@@ -189,7 +203,10 @@ class ModelRegistry:
 
     def for_role(self, role: str) -> ModelConfiguration:
         with self._db.session() as s:
-            assigned = s.get(RoleModel, role) or s.get(RoleModel, DEFAULT_ROLE)
+            own = select(AgentDefinition.base_role).where(AgentDefinition.role == role, AgentDefinition.active)
+            base = s.scalar(own)  # a copy uses the model of its original, unless it has its own
+            chosen = s.get(RoleModel, role) or (s.get(RoleModel, base) if base else None)
+            assigned = chosen or s.get(RoleModel, DEFAULT_ROLE)
             row = s.get(ModelConfiguration, assigned.model_id) if assigned else None
         if row is None:
             raise ConflictError("No model is selected. Install one with tool support, then refresh the model list.")
@@ -266,6 +283,14 @@ class ModelRegistry:
             if not isinstance(value, bool):
                 raise InvalidInputError("use_skills must be true or false.")
             return
+        if key == "edit_format":
+            if value is not None and value not in EDIT_FORMATS:
+                raise InvalidInputError(f"edit_format is one of: {', '.join(EDIT_FORMATS)}.")
+            return
+        if key in _PRICES:
+            if value is not None and not 0 <= value <= 100_000:
+                raise InvalidInputError("A price is in US dollars for a million tokens, and not negative.")
+            return
         if key not in _EDITABLE:
             raise InvalidInputError(f"{key} cannot be changed.")
         if value is None:
@@ -277,27 +302,3 @@ class ModelRegistry:
             raise InvalidInputError(f"{key} must be between {low} and {high}.")
         if key == "context_length" and row.max_context and value > row.max_context:
             raise InvalidInputError(f"{row.model_ref} supports at most {row.max_context} tokens.")
-
-    def recommendation(self) -> dict[str, Any] | None:
-        """The installed local model with the best measured score; speed breaks ties."""
-        with self._db.session() as s:
-            latest = (
-                select(ModelEvaluation.model_id, func.max(ModelEvaluation.created_at).label("at"))
-                .where(ModelEvaluation.status == "COMPLETED")
-                .group_by(ModelEvaluation.model_id)
-                .subquery()
-            )
-            same = (latest.c.model_id == ModelEvaluation.model_id) & (latest.c.at == ModelEvaluation.created_at)
-            row = s.execute(
-                select(ModelEvaluation, ModelConfiguration)
-                .join(latest, same)
-                .join(ModelConfiguration, ModelConfiguration.id == ModelEvaluation.model_id)
-                .where(ModelConfiguration.installed, ModelConfiguration.supports_tools)
-                .where(ModelConfiguration.provider.not_in(PRESETS))
-                .order_by(ModelEvaluation.score.desc(), ModelEvaluation.tokens_per_second.desc().nulls_last())
-                .limit(1)
-            ).first()
-        if row is None:
-            return None
-        evaluation, model = row
-        return {"model_id": model.id, "model_ref": model.model_ref, "score": evaluation.score}

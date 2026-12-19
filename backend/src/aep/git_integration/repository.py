@@ -1,5 +1,6 @@
 """A small, safe wrapper around the git command line."""
 
+import re
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -20,14 +21,14 @@ class GitError(AepError):
 _REMOTE = ["-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "core.longpaths=true"]
 
 
-def run_git(cwd: Path, *args: str, timeout: float = 120, check: bool = True, given: str = "") -> str:
+def run_git(cwd: Path, *args: str, timeout: float = 120, check: bool = True, given: str | bytes = "") -> str:
     result = subprocess.run(
         ["git", *_SAFE, *_IDENTITY, *args],
         cwd=cwd,
         capture_output=True,
         timeout=timeout,
         env=_environment(cwd),
-        input=given.encode(),
+        input=given.encode() if isinstance(given, str) else given,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     out = result.stdout.decode("utf-8", errors="replace")
@@ -126,10 +127,6 @@ class GitRepository:
     def merge_base(self, a: str, b: str) -> str:
         return self._git("merge-base", a, b).strip()
 
-    def stash(self, message: str) -> None:
-        """Set uncommitted changes aside without losing them."""
-        self._git("stash", "push", "-q", "--include-untracked", "-m", message)
-
     def status(self) -> list[str]:
         return [line for line in self._git("status", "--porcelain", "-uall").splitlines() if line]
 
@@ -143,6 +140,56 @@ class GitRepository:
             return None
         self._git("commit", "-q", "--no-verify", "-m", message)
         return self.head()
+
+    def files_of(self, tree: str) -> dict[str, tuple[str, str]] | None:
+        """Every file of a tree or commit as path: (mode, object). None if this repository does not have it."""
+        if not re.fullmatch(r"[0-9a-f]{40}|HEAD", tree):
+            return None
+        try:
+            listed = self._git("ls-tree", "-r", "-z", tree)
+        except GitError:
+            return None
+        found = {}
+        for entry in listed.split("\0"):
+            head, _, path = entry.partition("\t")
+            if path:
+                mode, _, name = head.split(" ")
+                found[path] = (mode, name)
+        return found
+
+    def commit_exactly(
+        self, message: str, tree: str, files: dict[str, tuple[str, str]], content: Callable[[str], bytes | None]
+    ) -> bool:
+        """Commit these files and nothing else, whatever else has changed in the folder. `content` gives a file that
+        this repository does not have yet. Returns False, with nothing changed, if that does not lead to `tree`."""
+        before = self.files_of("HEAD") or {}
+        lines = [f"0 {'0' * 40}\t{path}" for path in before.keys() - files.keys()]
+        try:
+            self._git("read-tree", "HEAD")  # the index as it was committed; the files in the folder stay
+            for path, (mode, name) in files.items():
+                if before.get(path) == (mode, name):
+                    continue
+                if mode not in ("100644", "100755") or not re.fullmatch(r"[0-9a-f]{40}", name):
+                    return False  # a link or another repository: not something to rebuild from pieces
+                if not self._has(name):
+                    data = content(name)
+                    if data is None or run_git(self.path, "hash-object", "-w", "--stdin", given=data).strip() != name:
+                        return False
+                lines.append(f"{mode} {name}\t{path}")
+            if not lines:
+                return True  # nothing differs from the last commit
+            run_git(self.path, "update-index", "--index-info", given="\n".join(lines) + "\n")
+            if self._git("write-tree").strip() != tree:
+                self._git("read-tree", "HEAD")
+                return False
+            self._git("commit", "-q", "--no-verify", "-m", message)
+            return True
+        except GitError:
+            self._git("read-tree", "HEAD", check=False)
+            return False
+
+    def _has(self, name: str) -> bool:
+        return bool(self._git("cat-file", "-t", name, check=False).strip())
 
     def changed_files(self, base: str, head: str = "HEAD") -> list[dict[str, object]]:
         files: list[dict[str, object]] = []
@@ -187,33 +234,36 @@ class GitRepository:
     def contains(self, commit: str) -> bool:
         return self._git("rev-list", "--count", f"HEAD..{commit}").strip() == "0"
 
-    def fast_forward(self, commit: str) -> None:
-        self._git("merge", "-q", "--ff-only", commit)
+    def merge_work(self, commit: str, message: str, clashes: str = "stop") -> list[str]:
+        """Merge a commit into this branch. Returns the files that both sides changed in the same place.
 
-    def take_over(self, commit: str, mine: Callable[[str], bool]) -> list[str]:
-        """Merge the finished work of others. Returns the files that both sides changed in the same place.
-
-        Of those, the whole version of one side stays: this one if `mine` says so, and otherwise the other one.
+        What happens to those is said by `clashes`: with "stop" nothing at all is merged, with "markers" they hold
+        both versions between the markers of Git, and with "project" or "task" the whole file of that side stays.
         """
-        message = "Take over the work of others"
-        merge = ["merge", "-q", "--no-ff", "--no-verify", "-m", message, commit]
         try:
-            self._git(*merge)
+            self._git("merge", "-q", "--no-ff", "--no-verify", "-m", message, commit)
             return []
         except GitError:
             unclear = [f for f in self._git("diff", "--name-only", "--diff-filter=U", "-z").split("\0") if f]
-            if not unclear:
-                raise
+            if not unclear or clashes == "stop":
+                self._git("merge", "--abort", check=False)
+                if not unclear:
+                    raise
+                return unclear
         for path in unclear:
-            side = "--ours" if mine(path) else "--theirs"
             try:
-                self._git("checkout", side, "--", path)
+                if clashes != "markers":
+                    self._git("checkout", "--ours" if clashes == "project" else "--theirs", "--", path)
                 self._git("add", "--", path)
             except GitError:  # that side deleted it
                 self._git("rm", "-q", "--cached", "--ignore-unmatch", "--", path)
                 (self.path / path).unlink(missing_ok=True)
         self._git("commit", "-q", "--no-verify", "-m", message)
         return unclear
+
+    def keep(self, name: str, commit: str) -> None:
+        """Give a commit a name, so that Git does not clear it away while no branch leads to it."""
+        self._git("update-ref", f"refs/sonio/{name}", commit)
 
     def committed_text(self, path: str) -> str | None:
         """The last committed version of a file, or None if it has none."""
@@ -242,6 +292,24 @@ class GitRepository:
     def tracked_files(self) -> list[str]:
         listed = self._git("ls-files", "-z", "--cached", "--others", "--exclude-standard")
         return sorted(f for f in listed.split("\0") if f and (self.path / f).is_file())
+
+    def count(self, base: str, head: str) -> int:
+        return int(self._git("rev-list", "--count", f"{base}..{head}").strip())
+
+    def push(self, branch: str, address: str, name: str) -> None:
+        """Publish one branch under `name`. What is there already is never overwritten."""
+        shown = re.sub(r"//[^/@]*@", "//", address)
+        try:
+            run_git(self.path, *_REMOTE, "push", "-q", address, f"refs/heads/{branch}:refs/heads/{name}", timeout=900)
+        except subprocess.TimeoutExpired as exc:
+            raise GitError(f"Sending the branch to {shown} took longer than 15 minutes.") from exc
+        except GitError as exc:
+            lower = exc.message.lower()
+            if any(w in lower for w in ("403", "permission", "denied", "not found", "authentication", "username")):
+                raise GitError(f"The connected account may not write to {shown}. Nothing was published.") from exc
+            if "rejected" in lower:
+                raise GitError(f"{shown} has another branch called {name}. Nothing was published.") from exc
+            raise GitError(f"The branch could not be sent to {shown}: {exc.message[-600:]}") from exc
 
     def log(self, limit: int = 50) -> list[dict[str, str]]:
         raw = self._git("log", f"-{limit}", "--format=%H%x1f%an%x1f%aI%x1f%s", check=False)

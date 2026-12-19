@@ -76,18 +76,20 @@ class ClaudeProvider(CloudProvider):
             if b.type == "tool_use" and not cut_off
         ]
         usage, now = message.usage, time.monotonic()
-        cached = (usage.cache_read_input_tokens or 0) + (usage.cache_creation_input_tokens or 0)
+        read, written = usage.cache_read_input_tokens or 0, usage.cache_creation_input_tokens or 0
         return ChatResult(
             content="".join(texts),
             tool_calls=calls,
             thinking="\n".join(b.thinking for b in message.content if b.type == "thinking"),
-            prompt_tokens=usage.input_tokens + cached,
+            prompt_tokens=usage.input_tokens + read + written,
             completion_tokens=usage.output_tokens,
             load_ms=0,
             eval_ms=int((now - first) * 1000),
             total_ms=int((now - started) * 1000),
             finish_reason="length" if cut_off else "stop",
             state=[b.to_dict() for b in message.content] if calls else None,
+            cache_read_tokens=read,
+            cache_write_tokens=written,
         )
 
     def _stream(self, options: dict[str, Any], cancelled: Cancelled) -> tuple[anthropic.types.Message, float]:
@@ -171,7 +173,9 @@ def _options(request: ChatRequest) -> dict[str, Any]:
         "cache_control": {"type": "ephemeral"},
     }
     if system := "\n\n".join(m.content for m in request.messages if m.role == "system"):
-        options["system"] = system
+        # A fixed point after the tools and the instructions, which stay the same for the whole work of an agent. The
+        # moving point above can lose the earlier entry when one step adds much; this one is always found again.
+        options["system"] = [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]
     if request.tools:
         options["tools"] = [
             {"name": t.name, "description": t.description, "input_schema": t.parameters} for t in request.tools

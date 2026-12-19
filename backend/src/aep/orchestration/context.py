@@ -11,7 +11,6 @@ from aep.execution.paths import PROTECTED, is_secret
 from aep.git_integration.repository import GitRepository
 from aep.observability.events import Scope
 from aep.testing.any_toolchain import is_code
-from aep.testing.profile import Toolchain
 from aep.testing.toolchains import Stack
 
 _TEXT = {".py", ".md", ".toml", ".txt", ".json", ".yaml", ".yml", ".ini", ".cfg", ".sql", ".html", ".css"}
@@ -33,52 +32,8 @@ class RunContext:
     def repo(self) -> GitRepository:
         return GitRepository(self.workspace)
 
-    @property
-    def designed(self) -> list[str]:
-        """The files that the design creates or changes."""
-        return [m["path"] for m in (self.workflow.architecture or {}).get("modules", [])]
-
-    @property
-    def main_language(self) -> Toolchain:
-        """The language of the acceptance tests and scripts: the one that most of the work is in."""
-        return self.toolchain.main(self.designed)
-
-    @property
-    def test_root(self) -> str:
-        """Tests belong to the part of the project that they test, with a slash at the end, or an empty text."""
-        root = self.main_language.root_of(self.workspace, self.designed)
-        return f"{root}/" if root else ""
-
-    @property
-    def acceptance_dir(self) -> str:
-        """Each workflow numbers its criteria from 1, so its tests live in their own directory."""
-        return f"{self.test_root}tests/acceptance/wf_{self.workflow.id[:8]}"
-
-    @property
-    def unit_tests(self) -> list[str]:
-        roots = {t.root_of(self.workspace, [p]) for p in self.designed if (t := self.toolchain.of(p))}
-        return [f"{r}/tests/unit/**" if r else "tests/unit/**" for r in sorted(roots | {""})]
-
-    def programs(self) -> dict[str, str]:
-        """How to start the command line programs, and their files.
-
-        In an existing JavaScript project only those that this work is about: many files there are scripts of some kind.
-        """
-        found = self.toolchain.programs(self.workspace, self.product_files())
-        if self.project.origin == "new":
-            return found
-        return {c: f for c, f in found.items() if f.endswith(".py") or f in self.designed}
-
-    @property
-    def free(self) -> bool:
-        """Whether the agents choose language, tools and commands themselves."""
-        return self.toolchain.any
-
     def scope(self, task_id: str | None = None) -> Scope:
         return Scope(project_id=self.project.id, workflow_id=self.workflow.id, task_id=task_id)
-
-    def product_files(self) -> list[str]:
-        return [f for f in self.repo.tracked_files() if not is_test(f) and visible(f)]
 
 
 def languages_of(source: dict[str, Any]) -> list[str]:
@@ -121,11 +76,6 @@ def render_files(workspace: Path, paths: Iterable[str], budget: int) -> str:
     return "\n".join(shown) or "(none)"
 
 
-def is_shown(path: str | None, rendered: str) -> bool:
-    """Whether render_files had space for this file."""
-    return f"--- {path} ---\n" in rendered
-
-
 def render_tree(paths: list[str], limit: int = 200) -> str:
     more = f"\n... and {len(paths) - limit} more files" if len(paths) > limit else ""
     return "\n".join(paths[:limit]) + more if paths else "(no files)"
@@ -142,11 +92,3 @@ def render_specification(requirements: list[Requirement], criteria: list[Accepta
         if items:
             lines += [f"\n{title}:", *(f"- {item}" for item in items)]
     return "\n".join(lines).strip()
-
-
-def files_in_output(output: str, known: Iterable[str]) -> list[str]:
-    """Project files mentioned in command output, most recently mentioned first."""
-    by_path = set(known)
-    found = re.findall(r"[\w./\\-]+\.\w+", output)
-    normalised = [f.replace("\\", "/").lstrip("./") for f in reversed(found)]
-    return list(dict.fromkeys(f for f in normalised if f in by_path))

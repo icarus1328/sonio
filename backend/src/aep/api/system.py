@@ -2,9 +2,11 @@ import shutil
 from typing import Any
 
 from fastapi import APIRouter
+from pydantic import BaseModel, Field
 from sqlalchemy.exc import SQLAlchemyError
 
 from aep import __version__
+from aep.agents.roles import BUILDERS
 from aep.agents.skills import GUIDES
 from aep.api.common import ContainerDep, as_dict
 from aep.git_integration.repository import GitError, run_git
@@ -77,14 +79,42 @@ def agents(c: ContainerDep) -> list[dict[str, Any]]:
     return [
         {
             **as_dict(d),
+            "copyable": d.role in BUILDERS,
             "guides": [
                 {"activity": activity, "skill": guide.skill, "text": guide.text}
                 for activity, guide in GUIDES.items()
-                if d.role in guide.roles
+                if (d.base_role or d.role) in guide.roles
             ],
         }
         for d in c.roles.definitions()
     ]
+
+
+class AgentIn(BaseModel):
+    base_role: str = Field(max_length=100)
+    name: str = Field(min_length=1, max_length=40)
+    extra: str = Field("", max_length=4000)  # what only this agent is told
+
+
+class AgentChange(BaseModel):
+    name: str = Field(min_length=1, max_length=40)
+    extra: str = Field("", max_length=4000)
+
+
+@router.post("/agents", status_code=201)
+def make_agent(body: AgentIn, c: ContainerDep) -> dict[str, Any]:
+    """Copy one of the agents that write code or tests."""
+    return as_dict(c.roles.make(body.base_role, body.name, body.extra))
+
+
+@router.put("/agents/{role}")
+def change_agent(role: str, body: AgentChange, c: ContainerDep) -> dict[str, Any]:
+    return as_dict(c.roles.change(role, body.name, body.extra))
+
+
+@router.delete("/agents/{role}", status_code=204)
+def remove_agent(role: str, c: ContainerDep) -> None:
+    c.roles.remove(role)
 
 
 @router.get("/settings")

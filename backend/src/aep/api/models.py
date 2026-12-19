@@ -5,6 +5,8 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from aep.api.common import ContainerDep, as_dict
 from aep.domain.errors import ProviderError
+from aep.model_runtime.prices import list_price
+from aep.model_runtime.registry import edit_format
 from aep.model_runtime.types import Message
 
 router = APIRouter(prefix="/models", tags=["models"])
@@ -20,6 +22,12 @@ class ModelSettings(BaseModel):
     reasoning_effort: str | None = None
     careful_effort: str | None = None
     use_skills: bool | None = None
+    # US dollars for a million tokens. null: the list price, where one is known
+    price_input: float | None = None
+    price_output: float | None = None
+    price_cache_read: float | None = None
+    price_cache_write: float | None = None
+    edit_format: str | None = None  # replace | patch. null: by the name of the model
 
 
 class Assignment(BaseModel):
@@ -39,11 +47,13 @@ def list_models(c: ContainerDep) -> dict[str, Any]:
     for model, fit in c.models.with_fit():
         state = loaded.get((model.provider, model.model_ref))
         more = {"fit": fit.__dict__, "loaded": state, "cloud": c.models.cloud.get(model.provider)}
+        listed = list_price(model.model_ref) if model.provider in c.models.cloud else None
+        more["list_price"] = listed.__dict__ if listed else None  # what counts where the developer set nothing
+        more["edits_with"] = edit_format(model)  # what counts where the developer set nothing
         models.append({**as_dict(model, "chat_template"), **more})
     return {
         "models": models,
         "assignments": [as_dict(a) for a in c.models.assignments()],
-        "recommendation": c.models.recommendation(),
         "provider_errors": errors,
     }
 
@@ -129,17 +139,6 @@ def assign(role: str, body: Assignment, c: ContainerDep) -> dict[str, Any]:
     return {"ok": True}
 
 
-@router.get("/evaluations")
-def evaluations(c: ContainerDep) -> list[dict[str, Any]]:
-    return [{**as_dict(e), "cases": [as_dict(x) for x in cases]} for e, cases in c.evaluations.history()]
-
-
-@router.post("/evaluations/cancel")
-def cancel_evaluation(c: ContainerDep) -> dict[str, Any]:
-    c.evaluations.cancel()
-    return {"ok": True}
-
-
 @router.delete("/{model_id}", status_code=204)
 def delete(model_id: str, c: ContainerDep) -> None:
     """Delete a local model from this computer."""
@@ -149,11 +148,6 @@ def delete(model_id: str, c: ContainerDep) -> None:
 @router.patch("/{model_id}")
 def configure(model_id: str, body: ModelSettings, c: ContainerDep) -> dict[str, Any]:
     return as_dict(c.models.configure(model_id, body.model_dump(exclude_unset=True)), "chat_template")
-
-
-@router.post("/{model_id}/evaluate", status_code=202)
-def evaluate(model_id: str, c: ContainerDep) -> dict[str, Any]:
-    return as_dict(c.evaluations.start(model_id))
 
 
 @router.post("/{model_id}/unload")

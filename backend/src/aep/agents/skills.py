@@ -1,11 +1,11 @@
-"""Engineering skills: short working methods that are added to an agent's instructions for one kind of activity.
+"""Engineering skills: working methods that are added to an agent's instructions for the kind of work it does.
 
-Adapted from the Superpowers plugin 7.0.2, copyright (c) 2025 Jesse Vincent, MIT licence. The originals, the licence and
-the reasons for leaving skills out are in shared/skills/superpowers. They are written for an interactive assistant with a
-shell, Git and a person to talk to, so agents here get shortened texts that only ask for what their tools can do.
+Adapted from the Superpowers plugin 7.0.2, copyright (c) 2025 Jesse Vincent, MIT licence. The originals and the licence
+are in shared/skills/superpowers. They are written for an interactive assistant with a person to talk to, so agents here
+get texts that ask for what they can do: nobody answers questions while they work.
 
-Code chooses the text from the activity. The model cannot request, add or change skills, and a skill never changes which
-tools an agent has or what it may write. Whether a model gets skills at all is a setting of that model.
+Code chooses the text from the activity. A skill never changes which tools an agent has. Whether a model gets skills at
+all is a setting of that model, and it is on unless the developer turns it off.
 """
 
 import hashlib
@@ -14,32 +14,25 @@ from enum import StrEnum
 
 
 class Activity(StrEnum):
-    ANALYSE = "analyse"
+    LEAD = "lead"  # understand, plan, hand out tasks, bring the work together
     DESIGN = "design"
-    PLAN = "plan"
     IMPLEMENT = "implement"
-    SETUP = "setup"  # tools, packages and commands
-    BUILD = "build"  # everything at once, by the main engineer
-    ACCEPTANCE = "acceptance"
+    TEST = "test"
     DIAGNOSE = "diagnose"
-    REPAIR = "repair"
     REVIEW = "review"
-    ADDRESS_REVIEW = "address_review"
-    FOLLOW_UP = "follow_up"
-    TRIAL = "trial"
+    VERIFY = "verify"  # the verify agent checks the finished work
 
 
-# Everything after these steps builds on them, so they get the higher reasoning level of a model. Writing code and tests
-# does not: it takes many calls, and running the result shows mistakes anyway.
-CAREFUL = frozenset(Activity) - {Activity.SETUP, Activity.IMPLEMENT, Activity.BUILD, Activity.ACCEPTANCE}
+# Everything after these steps builds on them, so they get the higher reasoning level of a model.
+CAREFUL = frozenset({Activity.LEAD, Activity.DESIGN, Activity.DIAGNOSE, Activity.REVIEW, Activity.VERIFY})
+_ENGINEERS = ("backend_engineer", "frontend_engineer", "database_engineer", "integration_engineer")
 
 
 @dataclass(frozen=True)
 class Guide:
-    skill: str  # the name of the original skill
+    skill: str  # the names of the original skills
     roles: tuple[str, ...]
     text: str
-    uses_tools: bool = True  # False for roles that only return structured output
 
     @property
     def sha256(self) -> str:
@@ -47,137 +40,134 @@ class Guide:
 
 
 _OPENING = (
-    "Working method for this activity. Your rules above, the task and its file permissions come first. "
-    "Nobody can answer questions: decide from the specification and continue.\n"
+    "Working method. Nobody can answer questions while you work: decide, write down what you assumed, and go on.\n"
 )
-_ENGINEERS = ("backend_engineer", "database_engineer", "integration_engineer")
+_EVIDENCE = """\
+Evidence before claims (verification-before-completion):
+- "It should work" is not a result. Before you say that something works, run it in this session and read the output.
+- The last run came after your last change.
+- Say what you ran and what you saw. If something does not work, say so: a report that hides it costs more later.
+"""
 
-# ANALYSE, TRIAL, REPAIR and FOLLOW_UP have no guide. The first two have no fitting skill. For REPAIR the diagnosis is the method.
-# FOLLOW_UP must judge only the listed problems.
 GUIDES: dict[Activity, Guide] = {
+    Activity.LEAD: Guide(
+        "brainstorming, writing-plans, dispatching-parallel-agents, subagent-driven-development, executing-plans, "
+        "verification-before-completion",
+        ("lead",),
+        """\
+Understand before you build (brainstorming):
+- Say to yourself what is wanted, for whom, and why. The why decides the hundred details that the request leaves open.
+- Think of two or three ways to build it, with what each one costs, and choose one. Write the choice and the reason
+  into the plan.
+- Only what the request says is a requirement. What you filled in is an assumption, and you write it down as one.
+
+Plan so that others can build from it (writing-plans):
+- Decide which parts exist and what each one is responsible for before anything is written.
+- A task is the smallest piece that can be tested on its own. Vague words such as "handle errors properly" are defects
+  of a plan: name the error and the behaviour.
+- Go through the request once more: every part of it is in a task.
+
+Hand out work (dispatching-parallel-agents, subagent-driven-development):
+- Hand out at the same time only tasks that do not touch the same files and do not need each other's result.
+- An agent starts with nothing but the project and your instructions. Give it the goal, the files, the interfaces it
+  has to keep to, what it must not touch, and what you want back.
+- Read what comes back as a claim, not as a fact. Look at the code and run it before you build on it.
+- If an agent could not do its task, find out why before you hand it out again: with the same instructions it fails again.
+
+Follow your plan (executing-plans): do the tasks in their order, and when the plan turns out wrong, change the plan
+and say so in tasks.md, instead of quietly doing something else.
+
+"""
+        + _EVIDENCE,
+    ),
     Activity.DESIGN: Guide(
-        "writing-plans",
+        "brainstorming, writing-plans",
         ("software_architect",),
         """\
-- Decide which files exist and what each one is responsible for before anything else. Each file has one clear
-  responsibility and a well-defined interface. Few cohesive files are better than many small ones.
-- Files that change together belong together. Split by responsibility, not by technical layer.
-- In an existing project, follow its established patterns and structure.
-- Before you answer, check that names fit together: every name, parameter and return type that one module uses from
-  another is exactly the one in that module's public interface.
+- Compare two or three real alternatives before you decide, and say what each one costs.
+- Decide which parts exist and what each one is responsible for. Each part has one clear responsibility and an
+  interface that others can rely on before the code exists.
+- In an existing project, follow its patterns and structure.
+- Before you finish, check that the names fit together: what one part uses from another is exactly what that part offers.
 """,
-        uses_tools=False,
-    ),
-    Activity.PLAN: Guide(
-        "writing-plans",
-        ("project_manager",),
-        """\
-- A task is the smallest unit that can be tested on its own. Split only where one part could be right while its
-  neighbour is wrong.
-- The engineer sees the specification, the architecture and your description. Use the description for the decisions they
-  cannot make alone: exact values, limits, behaviour in the failure cases, and what must stay unchanged.
-- Vague words such as "handle errors appropriately" are defects of a plan. Name the error and the behaviour.
-- Before you answer, go through the specification: every requirement must be covered by the description of a task.
-""",
-        uses_tools=False,
     ),
     Activity.IMPLEMENT: Guide(
-        "test-driven-development",
+        "test-driven-development, executing-plans, verification-before-completion",
         _ENGINEERS,
         """\
-Write the tests first, in one batch:
-1. Write all unit tests for your task, about three to eight, in your unit test file. Each test checks one behaviour that
-   the specification asks for, with a literal expected result. For each test, know which mistake in the code would make
-   it fail. A test that no mistake can break is worthless.
-2. Call run_tests once and look at why the tests fail. They must fail because the behaviour is missing. For a new module,
-   an import error for exactly that module is the correct failure. If a new test passes already, the behaviour exists or
-   the test checks nothing: find out which.
-3. Write the complete code: everything the specification asks of your task, not only what your tests cover, and nothing
-   that it does not ask for.
-4. Call run_tests. If a test fails, fix the code. Change a test only if it contradicts the specification.
-5. Before you finish, compare your code with the task description once more: is every requirement and failure case there?
-Work in this one round, not in one round for each behaviour, because your steps are limited.
-Existing code stays. Keep every function and class that your task does not ask you to take out.
-""",
+Test first (test-driven-development):
+- Write a test for a behaviour before the code, run it, and see it fail for the right reason: because the behaviour is
+  missing. A test that passes at once checks nothing, or the behaviour was there already: find out which.
+- Then write the code that makes it pass, and run the tests again. Fix the code, not the test, unless the test
+  contradicts what was asked.
+- For each test, know which mistake in the code would make it fail.
+
+Follow your task (executing-plans): build what it says, with its names and files. If it cannot work as written, do not
+guess around it: build what is possible and report exactly what is wrong with it.
+
+"""
+        + _EVIDENCE,
     ),
-    Activity.BUILD: Guide(
-        "verification-before-completion",
-        ("main_engineer",),
-        """\
-Evidence before claims:
-- "It should work" is not a result. Before you say that something works, run it in this session and read the output.
-- Work in small rounds: write a part, run it, look at it. Find mistakes while there is little that can cause them.
-- When something fails, read the whole message first. Say what you think the cause is, and check that with one small
-  script before you change anything. If two changes did not help, your idea of the cause is wrong: look again.
-- For each test, know which mistake in the code would make it fail. A test that no mistake can break is worthless.
-- Before you finish: the last test run came after your last change, it passed, and you have seen the program do what the
-  request asks for, also with wrong input.
-""",
-    ),
-    Activity.ACCEPTANCE: Guide(
-        "test-driven-development",
+    Activity.TEST: Guide(
+        "test-driven-development, verification-before-completion",
         ("qa_engineer",),
         """\
-Rules for tests that prove something:
-- For each test, name to yourself the mistake in the code that would make it fail. If you cannot name one, the test checks
-  nothing.
-- Expected values are literals that follow from the criterion. A value that the project's own code calculated proves
-  nothing.
-- Check the result that a user of the code would see, not how the code works inside.
-- Test the boundary and the failure case that the criterion names. After an expected error, also check that nothing
-  changed, if the criterion says so.
-- Test a message, limit or name that the criterion states exactly as it is stated.
-- The code already exists, so a test that passes at once is normal. Never change a correct test to make it pass or fail.
-""",
+Tests that prove something (test-driven-development):
+- For each test, name the mistake in the code that would make it fail. If you cannot name one, the test checks nothing.
+- Expected values follow from what the software is meant to do. A value that its own code calculated proves nothing.
+- Check what a user of the software would see, not how it works inside.
+- Test the boundary and the failure case, not only the usual one.
+- Never weaken, skip or delete a correct test to make it pass.
+
+"""
+        + _EVIDENCE,
     ),
     Activity.DIAGNOSE: Guide(
-        "systematic-debugging",
+        "systematic-debugging, verification-before-completion",
         ("debugging_engineer",),
         """\
-Find the cause before you think about a fix:
+Find the cause before you think about a fix (systematic-debugging):
 1. Read the complete error, with its file names and line numbers. It often names the cause.
-2. State one hypothesis in the form "X is the cause because Y".
-3. Test it with one script in run_script that calls the project's code with the failing input and prints the values at each
-   step. Look for a fact that would disprove the hypothesis.
-4. If a value is wrong, trace it back to the place where it is wrong for the first time. That place is the cause. The
-   line that fails is often only where it shows.
-5. If similar code in the project works, compare the two and consider every difference.
-6. If the facts contradict the hypothesis, form a new one. Do not collect several possible causes.
-Always check as well whether the expected value in the test is right: calculate it from the specification.
-If the same failure remains after an earlier repair, its explanation was wrong or incomplete: look for another cause.
-Try out changed copies of a function inside your script. Scripts cannot change project files.
-You have about 10 steps. Call finish by step 8 with the cause, the file and function, and the values you observed.
-If you are not certain, give the most probable cause and say which fact is missing.
-""",
+2. Reproduce the failure, so that you can see when it is gone.
+3. State one hypothesis in the form "X is the cause because Y", and test it with one small experiment.
+4. If a value is wrong, trace it back to the place where it is wrong for the first time. That place is the cause.
+5. If the facts contradict the hypothesis, form a new one. Do not pile fixes on top of each other.
+6. Make one change that removes the cause, and run it again. If three fixes did not help, the design is in question:
+   say so in your report.
+
+"""
+        + _EVIDENCE,
     ),
     Activity.REVIEW: Guide(
-        "requesting-code-review",
+        "requesting-code-review, receiving-code-review",
         ("code_reviewer",),
         """\
-- Go through the specification requirement by requirement and find the code that fulfils it. Look for requirements that
-  are missing, only partly done, or misunderstood.
+- Go through what was asked, part by part, and find the code that does it. Look for parts that are missing, only half
+  done, or misunderstood.
 - Then look at error handling, edge cases, data that can be lost, security, and whether the code fits what surrounds it.
-- Read the code before you report it. For every finding, name the function, the input and the wrong result.
-- Judge severity by the real effect. Where the specification says nothing, medium is the highest fitting
-  severity, unless the code is exploitable or loses data.
-- You do not see the tests. Report nothing about tests or about files that are not shown.
+- Read the code before you report it, and try the case that you think fails. For every finding, name the file, the
+  input and the wrong result.
+- Judge severity by the real effect. Say what is serious and what is small.
 """,
-        uses_tools=False,
     ),
-    Activity.ADDRESS_REVIEW: Guide(
-        "receiving-code-review",
-        ("backend_engineer", "main_engineer"),
+    Activity.VERIFY: Guide(
+        "verification-before-completion",
+        ("verifier",),
         """\
-The reviewer can be wrong. Check each finding before you change anything:
-1. Read the code that the finding names, and reproduce the claimed problem with run_script.
-2. If it is real, make the smallest change that fixes it. Deal with findings one at a time, the most serious first.
-3. If you cannot reproduce it, or the specification contradicts it, leave that code as it is.
-4. Keep every public function and its signature. Search for callers before you change behaviour.
-5. Run the tests after your changes.
-In your finish summary, write one line for each finding number: fixed, or not a real problem and the evidence for that.
+Evidence before claims:
+- A claim that something works needs a command that you ran in this session and output that you read.
+- "The tests pass" is a claim about the tests. Look at what the software itself does, also with wrong and empty input.
+- Do not accept what others wrote in their reports. Check it.
+- Say exactly what you ran and what you saw, for every criterion.
 """,
     ),
 }
+_BY_ROLE = {role: activity for activity, guide in GUIDES.items() for role in guide.roles}
+
+
+def activity_of(role: str) -> Activity:
+    """What kind of work an agent with this role does."""
+    return _BY_ROLE.get(role, Activity.IMPLEMENT)
 
 
 def guide_for(activity: Activity) -> Guide | None:

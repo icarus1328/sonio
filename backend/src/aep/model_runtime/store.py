@@ -11,7 +11,7 @@ from typing import Any
 
 from sqlalchemy import select
 
-from aep.database.models import ModelConfiguration, ModelEvaluation, Workflow
+from aep.database.models import ModelConfiguration, Workflow
 from aep.database.session import Database
 from aep.domain.errors import (
     AepError,
@@ -233,10 +233,7 @@ class ModelStore:
         assigned = any(a.model_id == model.id for a in self._registry.assignments())
         with self._db.session() as s:
             at_work = select(Workflow.id).where(Workflow.status.in_([WorkflowStatus.RUNNING, WorkflowStatus.QUEUED]))
-            measured = select(ModelEvaluation.id).where(
-                ModelEvaluation.model_id == model.id, ModelEvaluation.status == "RUNNING"
-            )
-            busy = (assigned and s.scalar(at_work.limit(1))) or s.scalar(measured.limit(1))
+            busy = assigned and s.scalar(at_work.limit(1))
         if busy or any(t["model"] == model.model_ref for t in tickets):
             raise ConflictError(f"{model.model_ref} is in use. Wait until the work has finished, or pause it.")
 

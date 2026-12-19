@@ -2,7 +2,7 @@
 
 from typing import Any
 
-_MEANING = {
+MEANING = {
     "VERIFIED": "Every acceptance criterion was confirmed by an executed test.",
     "PARTIALLY_VERIFIED": "Some of this work was confirmed. Read the open points before using it.",
     "NOT_VERIFIED": "No acceptance criterion could be confirmed by an executed test.",
@@ -21,7 +21,7 @@ def _table(header: list[str], rows: list[list[object]]) -> list[str]:
 
 
 def render_report(data: dict[str, Any]) -> str:
-    lines = [f"# Delivery report: {data['title']}", "", f"**{data['verdict']}.** {_MEANING[data['verdict']]}", ""]
+    lines = [f"# Delivery report: {data['title']}", "", f"**{data['verdict']}.** {MEANING[data['verdict']]}", ""]
     lines += ["## Request", "", *(f"> {line}" for line in data["request"].splitlines()), ""]
 
     open_points = [
@@ -42,9 +42,17 @@ def render_report(data: dict[str, Any]) -> str:
 
     lines += ["## Acceptance criteria", ""]
     lines += _table(
-        ["#", "Criterion", "Status", "Evidence"],
+        ["#", "Criterion", "Status", "What the verify agent says"],
         [[c["number"], c["statement"], c["status"], c["evidence"]] for c in data["criteria"]],
     )
+    lines += ["", "### Evidence", "", "The calls that the verify agent named, with the output that was recorded.", ""]
+    for c in data["criteria"]:
+        cited = c.get("cited") or []
+        lines.append(f"**AC {c['number']}** ({c['status']}): {'' if cited else 'no evidence'}")
+        for call in cited:
+            output = str(call["output"]).strip().replace("```", "~~~") or "(no output)"
+            lines += ["", f"`{_cell(call['input'])}` ({call['tool']})", "", "```", output, "```"]
+        lines.append("")
     lines += ["", "## Verification", "", f"Verified commit: `{data['verified_commit']}` on `{data['branch']}`", ""]
     lines += [f"- {c['name']}: {c['status']}. {c['detail'].splitlines()[0]}" for c in data["checks"] if c["detail"]]
     if tests := data["tests"]:
@@ -61,6 +69,10 @@ def render_report(data: dict[str, Any]) -> str:
         items = [r["description"] for r in data["requirements"] if r["kind"] == kind]
         if items:
             lines += ["", f"## {title}", "", *(f"- {i}" for i in items)]
+    if data.get("said"):
+        lines += ["", "## What you said during the work", ""]
+        told = [[i["text"], "yes" if i["done"] else "no", i["outcome"]] for i in data["said"]]
+        lines += _table(["You said", "Done", "Result"], told)
     if data["decisions"]:
         lines += ["", "## Architecture decisions", ""]
         lines += [f"- **ADR {d['number']}: {d['title']}.** {d['decision']}" for d in data["decisions"]]

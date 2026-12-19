@@ -149,6 +149,14 @@ class CloudProvider:
         return ProviderError(message)
 
 
+def _cached(usage: dict[str, Any]) -> int:
+    """Input that the provider read from its cache. OpenAI and DeepSeek name it differently."""
+    details = usage.get("prompt_tokens_details")
+    found = details.get("cached_tokens") if isinstance(details, dict) else None
+    found = found or usage.get("prompt_cache_hit_tokens") or 0
+    return found if isinstance(found, int) else 0
+
+
 class OpenAICompatibleProvider(CloudProvider):
     """The chat format of OpenAI, which most providers also speak, each with its own gaps.
 
@@ -225,6 +233,7 @@ class OpenAICompatibleProvider(CloudProvider):
             total_ms=int((now - started) * 1000),
             finish_reason=stream.finish,
             state=state or None,
+            cache_read_tokens=_cached(stream.usage),
         )
 
     def _events(self, request: ChatRequest, cancelled: Cancelled) -> Iterator[str]:

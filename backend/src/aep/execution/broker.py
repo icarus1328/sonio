@@ -10,7 +10,7 @@ import threading
 import time
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import AbstractContextManager, ExitStack, contextmanager
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import BinaryIO
@@ -26,7 +26,7 @@ from aep.execution.isolation import Attached, Isolation, IsolationMode, Limits, 
 from aep.execution.paths import resolve_in_workspace
 from aep.execution.policy import CommandPolicy, Program, check_line
 from aep.execution.run_folder import RunFolder, package_folders, remove_tree
-from aep.execution.sandbox import Sandbox
+from aep.execution.sandbox import Sandbox, Synced
 from aep.observability.events import EventLog, Scope
 
 log = logging.getLogger(__name__)
@@ -147,7 +147,10 @@ class ExecutionBroker:
         # report. Only one thing at a time runs for a project, and for all of them if Windows does not separate them.
         self._turns: defaultdict[str, threading.Lock] = defaultdict(threading.Lock)
         self._sharing = threading.Lock()
+        self._seen: dict[str, tuple[str, Synced]] = {}  # per sandbox: the shell that last used it
+        self._seen_lock = threading.Lock()
         self._homes: dict[Path, Path] = {}  # working copy of an agent -> its project
+        self._opened: set[tuple[str, Path]] = set()  # who was let into the tools of which project
 
     @property
     def isolation_mode(self) -> str:
@@ -189,6 +192,28 @@ class ExecutionBroker:
         with self._sharing:  # two changes of the same permissions at once would undo each other
             for link in package_folders(workspace):
                 self._isolation.share(link.resolve(), _owner(workspace))
+
+    def _project_tools(self, workspace: Path, environment: dict[str, str]) -> None:
+        """Let the working copy of an agent use the tools that were downloaded for its project.
+
+        Each working copy has a sandbox of its own, so that agents do not build into the same folders. The tools are
+        set up once, in the sandbox of the project, and every agent of the project may use and extend them.
+        """
+        home = self._homes.get(workspace.resolve())
+        if home is None:
+            return
+        shared = self.sandbox(home)
+        tools = shared.home / "tools"
+        tools.mkdir(parents=True, exist_ok=True)
+        owner = _owner(workspace)
+        with self._sharing:
+            if (owner, tools) not in self._opened:
+                self._isolation.share(shared.home, owner)
+                self._isolation.open(tools, owner)
+                self._opened.add((owner, tools))
+        found = [p for p in shared.search_path() if p not in environment["PATH"].split(";")]
+        environment["PATH"] = ";".join([*found, environment["PATH"]])
+        environment["SONIO_TOOLS"] = str(tools)
 
     def _links(self, workspace: Path, place: RunFolder | Sandbox) -> dict[str, str]:
         """Where links to packages lead, and where they are. Read by node_paths.cjs."""
@@ -331,6 +356,14 @@ class ExecutionBroker:
         # The name says nothing about the project, because other projects may see it.
         return Sandbox(self._settings.sandboxes_dir.resolve() / _owner(workspace))
 
+    def unix_shell(self, workspace: Path) -> str | None:
+        """A Unix shell that starts in a container, where the one of Git for Windows cannot. None if it is missing."""
+        program = self._settings.busybox
+        if not program.is_file():
+            return None
+        folder = self._isolation.search_path(str(program.parent), _owner(workspace))
+        return str(Path(folder) / program.name)
+
     def sandbox(self, workspace: Path) -> Sandbox:
         """The lasting work folder of a project. It is made when it is needed for the first time."""
         sandbox = self.sandbox_of(workspace)
@@ -356,8 +389,15 @@ class ExecutionBroker:
         python_path: Sequence[str] = (),
         folder: str = "",
         shown: str | None = None,
+        in_turn: bool = False,
+        forever: bool = False,
+        session: str | None = None,
     ) -> CommandResult:
         """Run a command line as an agent wrote it, with any program of this computer. The isolation confines it.
+
+        `in_turn` is for an agent that has a program running in the background: the caller holds the turn of the
+        project, and nothing of what that program uses is cleared. `forever` is for such a program itself.
+        `session` names the shell of one agent: what its programs wrote in the sandbox stays for its next commands.
 
         Normally it runs in a temporary copy. With `lasting`, the project has a sandbox, where downloaded packages and
         compiled files stay. `keep` then says which new files go into the project. `fresh` takes only the downloads
@@ -378,24 +418,31 @@ class ExecutionBroker:
         log_path = self._settings.logs_dir / "commands" / time.strftime("%Y-%m-%d") / f"{run_id}.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
         limits = self._long_limits(timeout_s)
+        if forever:
+            limits = replace(limits, timeout_s=_FOREVER, max_output_bytes=2**62)
         kept: list[str] = []
-        with self.turn(workspace, cancelled):
+        with nullcontext() if in_turn else self.turn(workspace, cancelled):
             self._share(workspace)
             sandbox = self.sandbox(workspace) if lasting else None
-            if sandbox:
+            if sandbox and not in_turn:
                 sandbox.prepare()
             place: RunFolder | Sandbox
+            seen = self._seen_by(sandbox, session) if sandbox else None
             if sandbox and not fresh:
-                sandbox.update(workspace, cancelled)
+                sandbox.update(workspace, cancelled, seen)
+                if history := sandbox.repository(workspace):  # agents use git there, and it reads the history
+                    self._isolation.share(history, _owner(workspace))
                 place = sandbox
             else:
                 place = self.copy(workspace, cancelled)
             try:
                 environment = self.shell_environment(place, sandbox, programs or {}, python_path)
+                if sandbox:
+                    self._project_tools(workspace, environment)
                 environment.update(self._links(workspace, place))
                 environment["PATH"] = self._isolation.search_path(environment["PATH"], _owner(workspace))
                 where = place.files / folder
-                if is_java(workspace, line):
+                if is_java(workspace, shown):
                     used = [place.root, *([sandbox.root] if sandbox else [])]
                     where, environment = self._isolation.for_java(where, environment, used)
                 environment["SONIO_COMMAND"] = fill_in(line, environment)
@@ -413,7 +460,7 @@ class ExecutionBroker:
                     )
                 files = RunFolder(place.root).collect(collect)
                 if sandbox and keep and result.outcome != "cancelled":
-                    kept = sandbox.bring_back(workspace, keep)
+                    kept = sandbox.bring_back(workspace, keep, seen)
             finally:
                 if isinstance(place, RunFolder):
                     place.remove()
@@ -459,6 +506,19 @@ class ExecutionBroker:
             tuple(kept),
         )
 
+    def _seen_by(self, sandbox: Sandbox, session: str | None) -> Synced | None:
+        """What this shell last saw of the sandbox. Another shell, or a command without one, starts anew."""
+        key = str(sandbox.root)
+        with self._seen_lock:
+            if session is None:
+                self._seen.pop(key, None)
+                return None
+            owner, seen = self._seen.get(key, ("", Synced()))
+            if owner != session:
+                seen = Synced()
+                self._seen[key] = (session, seen)
+            return seen
+
     def _long_limits(self, timeout_s: float | None = None) -> Limits:
         longest = self._settings.long_command_timeout_s
         return Limits(
@@ -490,6 +550,14 @@ class ExecutionBroker:
             env.setdefault("JAVA_HOME", str(java))
         env.update(
             SONIO_TOOLS=str(home / "tools"),
+            # The copy of a project has a repository of its own, see Sandbox.repository.
+            GIT_AUTHOR_NAME="Sonio agent",
+            GIT_AUTHOR_EMAIL="agent@sonio.invalid",
+            GIT_COMMITTER_NAME="Sonio agent",
+            GIT_COMMITTER_EMAIL="agent@sonio.invalid",
+            GIT_CONFIG_COUNT="1",
+            GIT_CONFIG_KEY_0="safe.directory",
+            GIT_CONFIG_VALUE_0="*",
             # These ask Windows for the profile instead of looking at USERPROFILE, and may not write there.
             DOTNET_CLI_HOME=str(home),
             NUGET_PACKAGES=str(home / ".nuget" / "packages"),
@@ -611,6 +679,7 @@ class ExecutionBroker:
         else:
             sandbox = self.sandbox(workspace)
             env = self.shell_environment(copy, sandbox, {})
+            self._project_tools(workspace, env)
             program = Program(command_prompt(), SHELL_ARGS)
             line = f"{shown[0]} {subprocess.list2cmdline(args)}".strip()
             if is_java(workspace, line):
@@ -646,44 +715,6 @@ class ExecutionBroker:
             truncated=result.truncated,
         )
         return result
-
-    def install(
-        self,
-        program: Program,
-        args: Sequence[str],
-        files: Mapping[str, bytes],
-        result: Path,
-        collect: Sequence[str] = (),
-        cancelled: Callable[[], bool] = lambda: False,
-    ) -> dict[str, bytes]:
-        """Run a package manager away from the project. Returns the files named in `collect`.
-
-        Of everything else, only the folder `result.name` is kept, in the place of `result`. The manager gets nothing
-        but `files`, because settings in a project could make it start programs.
-        """
-        new = result.with_name(f".{result.name}.new")
-        if new.exists():  # left by an interrupted installation
-            remove_tree(new)
-        done = self.run_tool(
-            program.path,
-            [*program.prefix, *args],
-            files=files,
-            collect=collect,
-            timeout_s=self._settings.install_timeout_s,
-            memory_mb=self._settings.command_memory_mb,
-            environment={k: os.environ[k] for k in _INSTALL_ENV if k in os.environ},
-            cancelled=cancelled,
-            take=(result.name, new),
-            network=True,
-        )
-        if not done.ok:
-            reason = "took too long" if done.outcome == "timed_out" else "failed"
-            raise InstallError(f"Installing packages {reason}:\n{done.output(3000).strip()}")
-        if result.exists():
-            remove_tree(result)
-        if new.exists():
-            new.rename(result)
-        return done.files
 
     def relay(
         self,

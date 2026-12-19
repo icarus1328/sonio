@@ -7,10 +7,11 @@ Sonio is a coding agent platform that turns a software request into tested code,
 - Turns a rough idea, with PDFs or images if you have them, into a clear requirement.
 - Chooses the language and tools, installs packages, writes the code, runs the tests and repairs failures.
 - Reports what it could prove. You review the changes and decide whether to keep them.
+- Opens the web pages it built in a real browser, and repairs what does not work.
 - Works on new projects and on copies of your existing Git repositories.
 - Shows which open models run on your PC, and downloads or deletes them for you.
 
-This is an early version (0.1). Results depend on the model: a larger one copes with more languages. See [what works and what does not](docs/IMPLEMENTATION_STATUS.md).
+This is an early version (0.1). Results depend on the model: a larger one copes with more languages. See [what works and what does not](docs/PROGRESS.md).
 
 ## What you need
 
@@ -56,28 +57,32 @@ Open http://127.0.0.1:3400 in your browser. Keep the PowerShell window open; **C
 
 1. **Get a model.** In **Neural Core**, choose **Get more models**, pick one marked *Runs well* and download it. `gpt-oss:20b` is a good start on a 16 GB GPU. Or choose **Add cloud models** and enter your API key.
 2. **Describe what you want.** In **Command Centre**, write what to build and start the work. If you only have a rough idea, start in **Blueprint** and choose **Hand to Taskforce** when the requirement is ready. There are [example requests](shared/templates/README.md).
-3. **Follow the work** on the project page. You can pause, resume or cancel.
+3. **Follow the work** on the project page. You can pause, resume or cancel, and tell the agents something while they work, such as *Use SQLite instead*.
 4. **Try it.** The play button before **Merge into main** starts the program. Command line programs take arguments and input in the window that opens; web applications get a link to open them in the browser, and a server and its pages start together. It works on a copy, so the project does not change, and what the program saved is deleted when you close the window.
-5. **Review and merge.** *Verified* means every acceptance criterion has a passing test. Look at **Changes**, then choose **Merge**. The finished code is an ordinary Git repository in `projects\`.
+5. **Review and merge.** *Verified* means that the verify agent built and used the result and confirmed every acceptance criterion. Sonio does not test the code itself. Look at **Changes**, then choose **Merge**. **Proof report** opens one page with every requirement, its test and the result, which you can save and pass on. The finished code is an ordinary Git repository in `projects\`.
 
 ## Existing code
 
 To work on code that exists, choose **Existing repositories** and give a GitHub link or the folder of a local repository. Use **Add another repository** if the project is spread over several, such as backend, frontend and database. Each one becomes a folder of the project, with its history. To start from a branch, use its link: `https://github.com/owner/repository/tree/branch`.
 
-- The originals are never changed and nothing is pushed to GitHub.
-- Any language works. If Sonio has no built-in support for it, an agent first finds out how the code is built and tested, and writes the commands to `sonio.json`.
+- The originals are never changed, and nothing is sent to GitHub unless you choose **Open a pull request**. This is possible for finished work in a project with a single repository from GitHub, if your account may write to it.
+- Any language works. The agents find out how the code is built and tested.
 - For private repositories, choose **Connect GitHub** in **Protocols** and sign in on GitHub's page. You can then pick from your repositories by typing.
-- To bring finished work back, run `git subtree split --prefix=<folder> -b <branch>` in the project. The new branch continues the history of the original repository, and you can push it there yourself.
+- If the project has several repositories, bring finished work back with `git subtree split --prefix=<folder> -b <branch>` in the project folder. The new branch continues the history of the original repository, and you can push it there yourself.
 
 The code is an ordinary Git repository in `projects\`. To work in it with your own editor, pause running work first and wait until it says *Paused*.
 
 ## Who does the work
 
-For small work, one main engineer writes, runs and fixes everything. For larger work, or if you choose **Use the whole team**, separate agents write the code, the tests and the review. Several agents can work **at the same time** on parts that do not need each other; you choose how many when you start. Either way, Sonio runs the build and the tests itself, and only their results count.
+A **lead agent** reads your request and decides how to build it: the languages, frameworks and database, the folders, the tests, and the order. It writes what it wants to write itself and hands the rest to other agents: an architect, backend, frontend, database and integration engineers, a QA engineer, a debugging engineer and a reviewer. They work **at the same time**, each in a copy of the project. The lead looks at what each one did and merges it, and decides what stays where two of them changed the same lines. You choose how many may work at once when you start.
 
-For a new project, the request decides the language, or you choose it. Python, JavaScript and TypeScript are built in. For every other language a setup agent installs what is needed and writes `sonio.json`, the commands that set up, build, test and start the project. You can change them. It uses the tools on your computer, and can download a portable version of a missing one for the project only. Installing a large tool yourself is more reliable.
+When the lead says that it is done, a **verify agent** builds and uses the result and reports on every acceptance criterion. What it does not confirm goes back to the lead. *Verified* means that the verify agent confirmed everything. Sonio itself chooses no technology, plans no tasks and tests no code: it gives the agents a place to work that is closed off from your computer, and keeps the record of what they did.
 
-Agents install packages without asking. To be asked about packages outside the approved lists, set `AEP_ASK_FOR_PACKAGES=true` in `.env`. This covers Python and npm packages, not those of other languages.
+A requirement with several user stories is built **in stages**, one story after the other, and each stage is merged before the next one starts. The project page shows the stages.
+
+In **Taskforce**, you can copy an agent and give the copy wishes of its own. The lead can then give tasks to it. Under **Principles of this project** you can write rules that every agent follows, such as *Use PostgreSQL*.
+
+The agents follow the order of GitHub's Spec Kit and keep `spec.md`, `plan.md`, `data-model.md`, `contracts.md` and `tasks.md` in the folder `specs\` of the project, and they use the working methods of the Superpowers skills.
 
 ## Deleting projects
 
@@ -99,7 +104,7 @@ With local models, your requests and code stay on your PC. With a cloud model, t
 
 ## More
 
-[Troubleshooting](docs/TROUBLESHOOTING.md), [model setup](docs/MODEL_SETUP.md), [architecture](docs/ARCHITECTURE.md), [API](docs/API.md), [dependencies](docs/DEPENDENCIES.md), [roadmap](docs/ROADMAP.md)
+[Troubleshooting](docs/TROUBLESHOOTING.md), [model setup](docs/MODEL_SETUP.md), [architecture](docs/ARCHITECTURE.md), [API](docs/API.md), [dependencies](docs/DEPENDENCIES.md), [progress](docs/PROGRESS.md)
 
 For development, start with `scripts\start.ps1 -Dev` and test with `scripts\test.ps1`. Add `-Live` for tests with a local model and `-E2E` for browser tests.
 

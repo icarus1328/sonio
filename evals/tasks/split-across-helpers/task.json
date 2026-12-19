@@ -1,0 +1,11 @@
+{
+  "title": "Three independent parts for three helpers",
+  "request": "Add three converters to this unit kit, as the README describes them: unitkit/length.py for mm, cm, m, km, in, ft and mi; unitkit/temperature.py for C, F and K; unitkit/weight.py for g, kg, lb and oz. Each one has its own test file under tests/ and raises ValueError for a unit it does not know. The three converters do not depend on each other, and this request is also a trial of working in parallel: hand each converter to a different agent at the same time with hand_out_tasks, and bring their work into the project with merge_task. Do not write the converters yourself. When all three are merged, add a test of the command line for one conversion of each kind, list the units of each converter in the README, and run all tests.",
+  "tests": [
+    "python",
+    "-m",
+    "unittest",
+    "discover",
+    "tests"
+  ]
+}

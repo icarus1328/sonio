@@ -10,7 +10,6 @@ from aep.database.session import Database
 from aep.documents.reader import DocumentReader
 from aep.execution.broker import ExecutionBroker
 from aep.git_integration.github import GitHubConnection
-from aep.model_evaluation.runner import EvaluationRunner
 from aep.model_runtime.connections import CloudConnections
 from aep.model_runtime.gateway import ModelGateway
 from aep.model_runtime.keystore import KeyStore
@@ -25,9 +24,9 @@ from aep.observability.events import EventLog
 from aep.orchestration.runner import WorkflowRunner
 from aep.orchestration.services import Services
 from aep.orchestration.tasks import TaskService
-from aep.orchestration.verification import Verifier
 from aep.project_management.live import LiveRuns
 from aep.project_management.projects import ProjectService
+from aep.project_management.pull_requests import PullRequests
 from aep.requirements.service import RequirementService
 
 
@@ -52,6 +51,7 @@ class Container:
         self.github = GitHubConnection(s.secrets_dir)
         self.projects = ProjectService(s, self.db, self.events, self.broker, self.github)
         self.live = LiveRuns(self.db, self.broker, self.projects)
+        self.pull_requests = PullRequests(self.db, self.events, self.projects, self.github)
         self.models = ModelRegistry(self.db, self.providers or default_providers(s), s.ram_reserve_mb)
         self.cloud = CloudConnections(self.models, KeyStore(s.secrets_dir), s.inference_timeout_s)
         self.scheduler = InferenceScheduler(s.max_parallel_agents, s.max_inference_queue)
@@ -67,16 +67,13 @@ class Container:
             broker=self.broker,
             agents=self.agents,
             tasks=TaskService(self.events),
-            verifier=Verifier(self.db, self.broker),
-            simple_plan_modules=s.simple_plan_modules,
-            main_agent_modules=s.main_agent_modules,
+            live=self.live,
+            logs_dir=s.logs_dir,
             max_repair_attempts=s.max_repair_attempts,
             agent_max_steps=s.agent_max_steps,
             max_parallel_agents=s.max_parallel_agents,
-            ask_for_packages=s.ask_for_packages,
         )
         self.workflows = WorkflowRunner(s, self.db, self.events, make_services)
-        self.evaluations = EvaluationRunner(s, self.db, self.events, self.gateway, self.broker)
         reader = DocumentReader(s, self.broker)
         self.requirements = RequirementService(s, self.db, self.events, self.gateway, self.roles, reader)
 
@@ -86,7 +83,6 @@ class Container:
         self.cloud.restore()
         errors = self.models.refresh()
         self.workflows.start()
-        self.evaluations.recover()
         self.requirements.recover()
         return errors
 
@@ -95,7 +91,6 @@ class Container:
         self.github.cancel()
         self.store.stop()
         self.requirements.stop()
-        self.evaluations.stop()
         self.workflows.stop()
         self.broker.close()
         self.db.dispose()

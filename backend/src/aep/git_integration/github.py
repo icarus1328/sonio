@@ -185,6 +185,34 @@ class GitHubConnection:
             raise GitHubError("GitHub sent an answer that could not be read.") from exc
         return found
 
+    def request_merge(self, repository: str, branch: str, base: str, title: str, body: str) -> str:
+        """Open a pull request for a branch that was pushed before. Returns its address."""
+        account = self.account
+        if account is None:
+            raise ConflictError("No GitHub account is connected. Connect one in Protocols.")
+        headers = {"Authorization": f"Bearer {self._token(account)}", "Accept": "application/vnd.github+json"}
+        values = {"title": title, "head": branch, "base": base, "body": body}
+        try:
+            with httpx.Client(base_url=_API, headers=headers, timeout=30, transport=self._transport) as client:
+                response = client.post(f"/repos/{repository}/pulls", json=values)
+                if response.status_code == 422:  # an earlier attempt may have ended before the answer arrived
+                    head = f"{repository.split('/')[0]}:{branch}"
+                    existing = client.get(f"/repos/{repository}/pulls", params={"head": head, "state": "open"})
+                    if existing.status_code == 200 and (found := existing.json()):
+                        return str(found[0]["html_url"])
+                if response.status_code >= 400:
+                    reason = str(response.json().get("message", ""))[:200]
+                    details = "; ".join(str(e.get("message", "")) for e in response.json().get("errors", []))[:300]
+                    raise GitHubError(
+                        f"The branch {branch} is on GitHub, but the pull request was refused "
+                        f"({response.status_code}): {reason}. {details}".strip()
+                    )
+                return str(response.json()["html_url"])
+        except httpx.HTTPError as exc:
+            raise GitHubError("GitHub could not be reached. Check the internet connection.") from exc
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            raise GitHubError("GitHub sent an answer that could not be read.") from exc
+
     def _token(self, account: str) -> str:
         """Ask Git for the access that is stored on this computer. Nobody is asked to sign in here."""
         question = f"protocol=https\nhost=github.com\nusername={account}\n\n"

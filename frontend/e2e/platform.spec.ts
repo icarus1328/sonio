@@ -20,6 +20,7 @@ test("a wish with a PDF becomes a requirement that fills the Command Centre", as
 });
 
 test("a request becomes verified, reviewable, mergeable work", async ({ page }) => {
+  test.setTimeout(500_000); // the Python environment alone can take a minute
   const problems: string[] = [];
   page.on("pageerror", (e) => problems.push(e.message));
   page.on("console", (m) => m.type() === "error" && problems.push(`${m.text()} ${m.location().url}`));
@@ -28,24 +29,36 @@ test("a request becomes verified, reviewable, mergeable work", async ({ page }) 
   await expect(page.getByText("No projects yet.")).toBeVisible();
   await page.getByLabel("Project name").fill("Calculator");
   await page.getByLabel("What should be built?").fill("Build a calculator that adds two numbers");
-  await page.getByLabel("Ask me to approve the plan before coding").check();
+  await page.getByLabel("Let me check the plan and choose the team before coding").check();
   await page.getByRole("button", { name: "Start work" }).click();
 
   await expect(page.getByRole("heading", { name: "Calculator" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Approve" })).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByRole("button", { name: "Approve" })).toBeVisible({ timeout: 180_000 });
   await expect(page.getByText("Awaiting approval")).toBeVisible();
   await expect(page.getByText("Not verified")).toHaveCount(2); // nothing is claimed before it is proven
 
   await page.getByRole("tab", { name: "Plan" }).click();
-  await expect(page.getByText("Implement add", { exact: true })).toBeVisible();
+  await page.getByText("Implement app/calc.py", { exact: true }).click();
+  await page.getByRole("button", { name: "Add an agent that competes" }).click();
+  await expect(page.getByText(/2 agents compete/)).toBeVisible();
+  await page.screenshot({ path: "test-results/team.png", fullPage: true });
+  await page.getByRole("button", { name: "Remove agent 2" }).click(); // the scripted model has answers for one
+  await expect(page.getByText(/2 agents compete/)).toBeHidden();
+  await page.getByPlaceholder("Use SQLite instead.").fill("Use short names");
+  await page.getByRole("button", { name: "Send" }).click();
+  await expect(page.getByText("Passed on")).toBeVisible();
   await page.getByRole("button", { name: "Approve" }).click();
 
-  await expect(page.getByRole("button", { name: "Merge into main" })).toBeVisible({ timeout: 120_000 });
+  await expect(page.getByRole("button", { name: "Merge into main" })).toBeVisible({ timeout: 240_000 });
   await page.getByRole("tab", { name: "Overview" }).click();
   await expect(page.getByText("2 of 2 verified")).toBeVisible();
+  await expect(page.getByText("The agents knew it when they did their work.")).toBeVisible();
+  const opened = page.waitForEvent("popup");
+  await page.getByRole("link", { name: "Proof report" }).click();
+  await expect((await opened).getByText("2 of 2 criteria confirmed")).toBeVisible();
 
   await page.getByRole("tab", { name: "Agents" }).click();
-  await page.getByText("Implement add", { exact: true }).click();
+  await page.getByText("Implement app/calc.py", { exact: true }).click();
   await expect(page.getByText("write_file").first()).toBeVisible();
   await page.getByRole("tab", { name: "Execution" }).click();
   await expect(page.getByText("Isolation: container").first()).toBeVisible();
@@ -59,7 +72,7 @@ test("a request becomes verified, reviewable, mergeable work", async ({ page }) 
   await page.getByRole("button", { name: "Merge into main" }).click();
   await expect(page.locator("header").getByText("Merged into main")).toBeVisible();
   await page.getByRole("tab", { name: "Files" }).click();
-  await page.getByRole("button", { name: "app/calc.py" }).click();
+  await page.getByRole("button", { name: "app/calc.py", exact: true }).click();
   await expect(page.getByText("raise TypeError")).toBeVisible();
 
   await page.reload();

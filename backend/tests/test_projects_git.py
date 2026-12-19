@@ -6,7 +6,6 @@ import pytest
 
 from aep.domain.errors import ConflictError, InvalidInputError, NotFoundError
 from aep.git_integration.repository import GitError, GitRepository, run_git
-from aep.observability.events import Scope
 from aep.project_management.projects import _rename
 from aep.project_management.sources import parse_source, parse_sources
 from aep.testing.toolchains import TOOLCHAINS
@@ -108,28 +107,6 @@ def test_unknown_project(projects):
         projects.get("nope")
 
 
-@pytest.mark.network
-def test_environment_installs_and_project_code_cannot_change_it(projects, broker):
-    toolchain = TOOLCHAINS["python"]
-    project = projects.create("Environment")
-    ws = projects.workspace(project)
-    toolchain.scaffold(ws, project.name)
-    toolchain.install(ws, [], broker.install)
-    (ws / "attack.py").write_text(
-        "import pathlib, pytest\n"
-        "try:\n  pathlib.Path(pytest.__file__).write_text('x'); print('ESCAPED')\n"
-        "except PermissionError: print('blocked')\n"
-    )
-    result = broker.run(ws, ["python", "attack.py"], toolchain.executables(ws), Scope(project_id=project.id), "test")
-    assert result.output().strip() == "blocked"
-
-
-@pytest.mark.parametrize("package", ["--index-url=http://x", "git+https://x/y", "../local", "a b", "x @ file:///c"])
-def test_only_plain_package_names_can_be_installed(tmp_path, broker, package):
-    with pytest.raises(InvalidInputError):
-        TOOLCHAINS["python"].install(tmp_path, [package], broker.install)
-
-
 # Several repositories
 
 
@@ -203,7 +180,7 @@ def test_several_repositories_become_one_project_with_their_history(projects, tm
     assert described == [("backend", "trunk", ["python"]), ("shop-site", "main", ["any"])]
     assert project.sources[0]["commit"] == GitRepository(api).head()
     python = TOOLCHAINS["python"]
-    assert python.parts(ws) == ["backend"] and python.declared_packages(ws) == ["fastapi"]
+    assert python.parts(ws) == ["backend"]
     assert python.import_paths(ws) == ["backend"]
     (ws / "backend/src").mkdir()
     assert python.import_paths(ws) == ["backend", "backend/src"]

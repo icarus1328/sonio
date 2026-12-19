@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import { api } from "@/lib/api";
+import { API, api } from "@/lib/api";
 import { clock, PHASES, phaseIndex, STAGE_TEXT, tone, words } from "@/lib/format";
 import { useAction } from "@/lib/hooks";
 import type { Approval, PlatformEvent, WorkflowDetail } from "@/lib/types";
@@ -39,7 +39,7 @@ export function ApprovalCard({ approval, onDone }: { approval: Approval; onDone:
       <p>
         {approval.kind.startsWith("package")
           ? "These packages are not on the approved list. They will be downloaded from PyPI or npm and project code can use them."
-          : "Check the requirements, architecture and tasks in the Plan tab. Coding starts when you approve."}
+          : "Check the requirements, architecture and tasks in the Plan tab. Open a task there to choose who does it, or to let several agents compete. Coding starts when you approve."}
       </p>
       {approval.details.packages && <code>{approval.details.packages.join(", ")}</code>}
       <div className="row">
@@ -108,6 +108,18 @@ export function Criteria({ workflow }: { workflow: WorkflowDetail }) {
               <td>
                 {c.statement}
                 {c.evidence && <div className="muted small wrap">{c.evidence}</div>}
+                {c.evidence && !c.cited?.length && <div className="small"><strong>No evidence</strong></div>}
+                {!!c.cited?.length && (
+                  <details className="small">
+                    <summary>{`Evidence: ${c.cited.length} recorded ${c.cited.length === 1 ? "call" : "calls"}`}</summary>
+                    {c.cited.map((call, n) => (
+                      <div key={n}>
+                        <code>{call.input}</code>
+                        <pre className="wrap">{call.output.trim() || "(no output)"}</pre>
+                      </div>
+                    ))}
+                  </details>
+                )}
               </td>
               <td>
                 <Status value={c.status} />
@@ -137,7 +149,7 @@ export function Overview({ workflow, events, connected }: { workflow: WorkflowDe
           <Criteria workflow={workflow} />
         </Section>
         {workflow.trial && (
-          <Section title="Trial run" aside={<code className="muted">{workflow.trial.program.includes(" ") ? workflow.trial.program : `python -m ${workflow.trial.program}`}</code>}>
+          <Section title="Trial run" aside={<code className="muted">{workflow.trial.kind === "web" ? "in a browser" : workflow.trial.program.includes(" ") ? workflow.trial.program : `python -m ${workflow.trial.program}`}</code>}>
             <ErrorNote>{workflow.trial.error}</ErrorNote>
             <ul className="list">
               {workflow.trial.scenarios.map((s, i) => (
@@ -156,6 +168,10 @@ export function Overview({ workflow, events, connected }: { workflow: WorkflowDe
                 </li>
               ))}
             </ul>
+            {workflow.picture && (
+              // The address changes with the check, or the browser would keep showing the old picture.
+              <img className="page-picture" src={`${API}/workflows/${workflow.id}/picture?at=${workflow.agent_runs.length}`} alt="The page after the last check" />
+            )}
           </Section>
         )}
         {serious.length > 0 && (

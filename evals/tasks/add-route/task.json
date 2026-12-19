@@ -1,0 +1,11 @@
+{
+  "title": "One more route in a small service",
+  "request": "Add a route GET /health to this service. It answers with status 200 and the JSON {\"status\": \"ok\", \"notes\": N}, where N is the number of notes that are stored. Add a test for it.",
+  "tests": [
+    "python",
+    "-m",
+    "unittest",
+    "discover",
+    "tests"
+  ]
+}

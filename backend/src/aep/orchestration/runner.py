@@ -8,12 +8,12 @@ from typing import Any
 
 from psycopg.rows import dict_row
 from psycopg_pool import ConnectionPool
-from sqlalchemy import select, text, update
+from sqlalchemy import delete, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from aep.config import Settings
-from aep.database.models import AgentRun, Approval, Project, Workflow, utcnow
+from aep.database.models import AcceptanceCriterion, AgentRun, Approval, Project, Stage, Workflow, utcnow
 from aep.database.session import Database
 from aep.domain.errors import (
     AepError,
@@ -22,20 +22,25 @@ from aep.domain.errors import (
     InvalidInputError,
     NotFoundError,
     OperationCancelled,
+    WaitsForDeveloper,
 )
-from aep.domain.states import ACTIVE_WORKFLOW, WorkflowStatus, check_workflow_transition
+from aep.domain.states import ACTIVE_WORKFLOW, Verdict, WorkflowStatus, check_workflow_transition
 from aep.git_integration.repository import GitRepository
 from aep.observability.events import EventLog, Scope
 from aep.orchestration.graph import STAGES, Node, build_graph
 from aep.orchestration.services import PlanRejected, Services, State
+from aep.orchestration.stages import split_into_stages, title_of
 
 log = logging.getLogger(__name__)
 W = WorkflowStatus
 _INSTANCE_LOCK = 0x4145_5001  # arbitrary constant naming the PostgreSQL advisory lock
 
 
+_PAUSED = "Workflow paused"
+
+
 class _Paused(Exception):
-    pass
+    pauses = True  # agents go on from where they were
 
 
 class WorkflowRunner:
@@ -108,19 +113,40 @@ class WorkflowRunner:
         request = request.strip()
         if len(request) < 10:
             raise InvalidInputError("Describe what should be built or changed in at least a sentence.")
-        if len(request) > 20_000:
-            raise InvalidInputError("The request is too long. Keep it under 20,000 characters.")
         self._services.agents.gateway.registry.for_role("default")  # fails early if no model is usable
         try:
             with self._db.session() as s:
                 project = s.get(Project, project_id)
                 if project is None or project.archived_at:
                     raise NotFoundError("This project does not exist.")
+                # A requirement with several user stories is built one story after the other, see stages.py.
+                plans = split_into_stages(request) if project.settings.get("stages", True) else []
+                stages = [
+                    Stage(
+                        project_id=project_id,
+                        number=number,
+                        title=plan.title,
+                        description=plan.description,
+                        request=plan.request(number, len(plans), title_of(request)),
+                        criteria=plan.criteria,
+                        notes=plan.notes,
+                        document=request,
+                    )
+                    for number, plan in enumerate(plans, 1)
+                ]
+                if stages:
+                    s.execute(delete(Stage).where(Stage.project_id == project_id))  # of an earlier requirement
+                    s.add_all(stages)
+                    request = stages[0].request
                 workflow = Workflow(project_id=project_id, request=request, toolchain=project.toolchain)
                 s.add(workflow)
                 s.flush()
                 scope = Scope(project_id=project_id, workflow_id=workflow.id)
                 self._events.emit("workflow.created", "Workflow created", scope, session=s)
+                if stages:
+                    stages[0].workflow_id = workflow.id
+                    message = f"The application is built in {len(stages)} stages, one for each user story"
+                    self._events.emit("build.staged", message, scope, session=s, stages=[x.title for x in stages])
         except IntegrityError as exc:
             raise ConflictError("This project already has an active workflow. Finish or cancel it first.") from exc
         self._submit(workflow.id)
@@ -181,10 +207,88 @@ class WorkflowRunner:
                 raise ConflictError("Another workflow is using this workspace. Wait for it or cancel it.")
             repo = GitRepository(self._services.projects.workspace(project))
             message = f"Accept workflow {workflow.id[:8]} ({workflow.verdict})"
-            workflow.merged_commit = repo.merge(workflow.branch, project.base_branch, message)
+            merged = workflow.merged_commit = repo.merge(workflow.branch, project.base_branch, message)
             text_ = f"Merged into {project.base_branch}"
             self._events.emit("workflow.accepted", text_, self._scope(workflow), session=s)
-            return workflow.merged_commit
+            staged = s.scalar(select(Stage.id).where(Stage.workflow_id == workflow_id)) is not None
+            project_id = project.id
+        if staged:
+            try:
+                self.continue_build(project_id)
+            except AepError as exc:  # the merge itself is done
+                self._events.emit("build.waiting", exc.message, Scope(project_id=project_id), level="warning")
+        return merged
+
+    def continue_build(self, project_id: str, again: bool = False) -> Workflow | None:
+        """Start the next stage of an application: the first that is not built, or whose work failed or was stopped.
+
+        `again` builds a stage anew that is finished but was not merged, because not everything was confirmed. Its
+        earlier work stays on its own branch.
+        """
+        try:
+            with self._db.session() as s:
+                project = s.get(Project, project_id)
+                if project is None or project.archived_at:
+                    raise NotFoundError("This project does not exist.")
+                stages = list(s.scalars(select(Stage).where(Stage.project_id == project_id).order_by(Stage.number)))
+                if not stages:
+                    raise ConflictError("This project is not built in stages.")
+                for stage in stages:
+                    last = s.get(Workflow, stage.workflow_id) if stage.workflow_id else None
+                    if last is None or last.status in (W.FAILED, W.CANCELLED):
+                        break
+                    if again and last.status == W.COMPLETED and not last.merged_commit:
+                        break
+                    if last.status != W.COMPLETED:
+                        raise ConflictError(f"Stage {stage.number} is still being built.")
+                    if not last.merged_commit:
+                        raise ConflictError(
+                            f"Stage {stage.number} is finished but not merged. Look at it and merge it, or cancel it."
+                        )
+                else:
+                    self._events.emit("build.finished", "All stages are built", Scope(project_id=project_id), session=s)
+                    return None
+                workflow = Workflow(project_id=project_id, request=stage.request, toolchain=project.toolchain)
+                s.add(workflow)
+                s.flush()
+                stage.workflow_id = workflow.id
+                scope = Scope(project_id=project_id, workflow_id=workflow.id)
+                message = f"Stage {stage.number} of {len(stages)}: {stage.title}"
+                self._events.emit("workflow.created", message, scope, session=s)
+        except IntegrityError as exc:
+            raise ConflictError("This project already has an active workflow. Finish or cancel it first.") from exc
+        self._submit(workflow.id)
+        return workflow
+
+    def _after_stage(self, workflow_id: str) -> None:
+        """Merge a stage in which everything was confirmed, and go on with the next one. Any other stage waits for
+        the developer, who is told what was not confirmed: whether such work is good enough is not for Sonio to say."""
+        with self._db.session() as s:
+            workflow = self._get(s, workflow_id)
+            stage = s.scalar(select(Stage).where(Stage.workflow_id == workflow_id))
+            if stage is None or workflow.status != W.COMPLETED or workflow.merged_commit:
+                return
+            scope, verdict, number = self._scope(workflow), workflow.verdict, stage.number
+            criteria = select(AcceptanceCriterion).where(AcceptanceCriterion.workflow_id == workflow_id)
+            unconfirmed = [
+                {"number": c.number, "statement": c.statement, "evidence": c.evidence}
+                for c in s.scalars(criteria.order_by(AcceptanceCriterion.number))
+                if c.status != Verdict.VERIFIED
+            ]
+        if verdict != Verdict.VERIFIED:
+            listed = "".join(f"\nAC {c['number']}: {c['statement']}" for c in unconfirmed)
+            message = (
+                f"Stage {number} ended as {str(verdict).replace('_', ' ').lower()} and was not merged. Your decision: "
+                f"merge it as it is, or build the stage again. Not confirmed:{listed or ' see the report.'}"
+            )
+            self._events.emit("build.waiting", message, scope, level="warning", unconfirmed=unconfirmed)
+            return
+        try:
+            self.accept(workflow_id)
+        except AepError as exc:
+            self._events.emit(
+                "build.waiting", f"Stage {number} could not be merged: {exc.message}", scope, level="warning"
+            )
 
     # Execution
 
@@ -250,10 +354,14 @@ class WorkflowRunner:
                     self._cancelled(s, workflow)
                     return
                 workflow.control_request = None
-                workflow.error = message if status is W.FAILED else None
+                # Also why it waits, when that is not the developer's own pause: a budget, or a model that fails.
+                waits = status is W.PAUSED and message != _PAUSED
+                workflow.error = message if status is W.FAILED or waits else None
                 if status in (W.COMPLETED, W.FAILED):
                     workflow.finished_at = utcnow()
                 self._set_status(s, workflow, status, message)
+            if status is W.COMPLETED:
+                self._after_stage(workflow_id)
         except Exception:
             log.exception("workflow runner failed", extra={"workflow_id": workflow_id})
         finally:
@@ -270,7 +378,9 @@ class WorkflowRunner:
             self._graph.invoke(None if started else {"workflow_id": workflow_id}, config)
             return W.COMPLETED, "Workflow completed"
         except _Paused:
-            return W.PAUSED, "Workflow paused"
+            return W.PAUSED, _PAUSED
+        except WaitsForDeveloper as exc:  # a budget is used up, or a model keeps failing
+            return W.PAUSED, exc.message
         except ApprovalRequired as exc:
             return W.AWAITING_APPROVAL, f"Waiting for approval: {exc}"
         except PlanRejected:

@@ -16,6 +16,7 @@ from sqlalchemy import (
     UniqueConstraint,
     false,
     text,
+    true,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
@@ -91,6 +92,7 @@ class Workflow(_Id, Base):
     merged_commit: Mapped[str | None]
     error: Mapped[str | None]
     architecture: Mapped[dict[str, Any] | None]
+    pull_request: Mapped[str | None]  # its address on GitHub
     trial: Mapped[dict[str, Any] | None]  # how the finished program was tried out, see orchestration/trial.py
     started_at: Mapped[datetime | None]
     finished_at: Mapped[datetime | None]
@@ -105,6 +107,21 @@ class Workflow(_Id, Base):
             postgresql_where=text("status NOT IN ('COMPLETED', 'FAILED', 'CANCELLED')"),
         ),
     )
+
+
+class Stage(_Id, Base):
+    """One user story of an application that is built story by story, see orchestration/stages.py."""
+
+    __tablename__ = "stages"
+    project_id: Mapped[str] = _fk("projects.id")
+    number: Mapped[int]
+    title: Mapped[str]
+    description: Mapped[str]
+    request: Mapped[str]  # what its workflow is asked for
+    criteria: Mapped[list[Any]] = mapped_column(default=list)
+    notes: Mapped[list[Any]] = mapped_column(default=list)
+    document: Mapped[str]  # the whole requirement that it is a part of
+    workflow_id: Mapped[str | None]  # the latest piece of work that builds it
 
 
 class Requirement(_Id, Base):
@@ -128,6 +145,8 @@ class AcceptanceCriterion(_Id, Base):
     statement: Mapped[str]
     status: Mapped[str] = mapped_column(default=Verdict.NOT_VERIFIED)
     evidence: Mapped[str | None]
+    # The tool calls that the verify agent named for its judgement, as they were recorded: tool, input, output, ok.
+    cited: Mapped[list[Any]] = mapped_column(default=list, server_default=text("'[]'::jsonb"))
     __table_args__ = (
         UniqueConstraint("workflow_id", "number"),
         CheckConstraint(_in("status", Verdict), name="status"),
@@ -169,6 +188,10 @@ class Task(_Id, Base):
     description: Mapped[str]
     role: Mapped[str]
     owned_paths: Mapped[list[Any]] = mapped_column(default=list)
+    # Who does it, as {"agent", "model_id"}. Several compete. Empty means whoever has the role.
+    crew: Mapped[list[Any]] = mapped_column(default=list, server_default=text("'[]'::jsonb"))
+    race: Mapped[list[Any] | None]  # how those who competed did, in the order of the crew
+    batch: Mapped[str | None]  # which call of the lead handed it out
     state: Mapped[str] = mapped_column(default=TaskState.CREATED)
     attempts: Mapped[int] = mapped_column(default=0)
     last_error: Mapped[str | None]
@@ -224,6 +247,8 @@ class AgentDefinition(_Id, Base):
     tools: Mapped[list[Any]] = mapped_column(default=list)
     write_globs: Mapped[list[Any]] = mapped_column(default=list)
     active: Mapped[bool] = mapped_column(default=True)
+    base_role: Mapped[str | None]  # for agents that the developer made: the shipped role that they are copies of
+    extra: Mapped[str | None]  # and what they are told in addition
     __table_args__ = (UniqueConstraint("role", "version"),)
 
 
@@ -239,17 +264,37 @@ class AgentRun(_Id, Base):
     model_ref: Mapped[str | None]
     model_options: Mapped[dict[str, Any]] = mapped_column(default=dict)
     skills: Mapped[list[Any]] = mapped_column(default=list, server_default=text("'[]'::jsonb"))
+    todo: Mapped[list[Any]] = mapped_column(default=list, server_default=text("'[]'::jsonb"))  # the agent's own list
+    conversation: Mapped[list[Any] | None]  # its messages so far, so that it can go on after a stop
     summary: Mapped[str | None]
     error: Mapped[str | None]
     inference_calls: Mapped[int] = mapped_column(default=0)
     prompt_tokens: Mapped[int] = mapped_column(default=0)
     completion_tokens: Mapped[int] = mapped_column(default=0)
+    # Parts of prompt_tokens that the provider read from its cache or wrote to it: they have other prices.
+    cache_read_tokens: Mapped[int] = mapped_column(default=0, server_default=text("0"))
+    cache_write_tokens: Mapped[int] = mapped_column(default=0, server_default=text("0"))
     inference_ms: Mapped[int] = mapped_column(BigInteger, default=0)
     transcript_path: Mapped[str | None]
     finished_at: Mapped[datetime | None]
     __table_args__ = (
         CheckConstraint(_in("status", ["RUNNING", "FINISHED", "FAILED", "CANCELLED", "INTERRUPTED"]), name="status"),
     )
+
+
+class ModelCall(_Id, Base):
+    """One call of a model by an agent, with what it used."""
+
+    __tablename__ = "model_calls"
+    agent_run_id: Mapped[str] = _fk("agent_runs.id")
+    workflow_id: Mapped[str | None] = _fk("workflows.id")
+    sequence: Mapped[int]
+    model_ref: Mapped[str]
+    prompt_tokens: Mapped[int]  # everything that was sent, cached or not
+    cache_read_tokens: Mapped[int]
+    cache_write_tokens: Mapped[int]
+    completion_tokens: Mapped[int]
+    duration_ms: Mapped[int]
 
 
 class ToolCall(_Id, Base):
@@ -350,6 +395,32 @@ class Approval(_Id, Base):
     )
 
 
+class Instruction(_Id, Base):
+    """What the developer told the agents while they were working."""
+
+    __tablename__ = "instructions"
+    workflow_id: Mapped[str] = _fk("workflows.id")
+    task_id: Mapped[str | None] = _fk("tasks.id")  # None is for everybody
+    text: Mapped[str]
+    done: Mapped[bool | None]  # None until it is known
+    outcome: Mapped[str | None]
+
+
+class Lesson(_Id, Base):
+    """What went wrong in a project, and what helped. Never shown to agents of another project."""
+
+    __tablename__ = "lessons"
+    project_id: Mapped[str] = _fk("projects.id")
+    workflow_id: Mapped[str] = _fk("workflows.id")
+    task_id: Mapped[str | None] = _fk("tasks.id")
+    problem: Mapped[str]
+    cause: Mapped[str] = mapped_column(default="")
+    remedy: Mapped[str]
+    files: Mapped[list[Any]] = mapped_column(default=list)
+    solved: Mapped[bool | None]  # None until it is known
+    times: Mapped[int] = mapped_column(default=1)
+
+
 class Deliverable(_Id, Base):
     __tablename__ = "deliverables"
     workflow_id: Mapped[str] = _fk("workflows.id")
@@ -382,8 +453,14 @@ class ModelConfiguration(_Id, Base):
     supports_vision: Mapped[bool] = mapped_column(default=False, server_default=false())
     thinking_levels: Mapped[list[Any]] = mapped_column(default=list)
     # Whether agents on this model get the working methods in agents/skills.py.
-    use_skills: Mapped[bool] = mapped_column(default=False, server_default=false())
+    use_skills: Mapped[bool] = mapped_column(default=True, server_default=true())
     chat_template: Mapped[str | None]
+    # US dollars for a million tokens, as the developer set them. None: the list price in model_runtime/prices.py.
+    price_input: Mapped[float | None] = mapped_column(Float)
+    price_output: Mapped[float | None] = mapped_column(Float)
+    price_cache_read: Mapped[float | None] = mapped_column(Float)
+    price_cache_write: Mapped[float | None] = mapped_column(Float)
+    edit_format: Mapped[str | None]  # replace | patch: how it changes files. None: by its name, see registry
     installed: Mapped[bool] = mapped_column(default=True)
     __table_args__ = (UniqueConstraint("provider", "model_ref"),)
 
@@ -396,32 +473,6 @@ class RoleModel(Base):
     model_id: Mapped[str] = _fk("model_configurations.id")
     provisional: Mapped[bool] = mapped_column(default=False)
     reason: Mapped[str] = mapped_column(default="")
-
-
-class ModelEvaluation(_Id, Base):
-    __tablename__ = "model_evaluations"
-    model_id: Mapped[str] = _fk("model_configurations.id")
-    suite_version: Mapped[str]
-    status: Mapped[str] = mapped_column(default="RUNNING")
-    options: Mapped[dict[str, Any]] = mapped_column(default=dict)
-    score: Mapped[float | None] = mapped_column(Float)
-    tokens_per_second: Mapped[float | None] = mapped_column(Float)
-    mean_latency_ms: Mapped[float | None] = mapped_column(Float)
-    peak_gpu_mb: Mapped[int | None]
-    peak_ram_mb: Mapped[int | None]
-    error: Mapped[str | None]
-    finished_at: Mapped[datetime | None]
-
-
-class ModelEvaluationCase(_Id, Base):
-    __tablename__ = "model_evaluation_cases"
-    evaluation_id: Mapped[str] = _fk("model_evaluations.id")
-    category: Mapped[str]
-    name: Mapped[str]
-    passed: Mapped[bool]
-    detail: Mapped[str]
-    duration_ms: Mapped[int]
-    completion_tokens: Mapped[int] = mapped_column(default=0)
 
 
 class RequirementChat(_Id, Base):

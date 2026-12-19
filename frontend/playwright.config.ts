@@ -10,13 +10,13 @@ export default defineConfig({
   timeout: 180_000,
   expect: { timeout: 15_000 },
   // Uses the Microsoft Edge that comes with Windows, so no browser is downloaded.
-  use: { baseURL: "http://127.0.0.1:3401", channel: "msedge", screenshot: "only-on-failure", trace: "retain-on-failure" },
+  use: { actionTimeout: 30_000, baseURL: "http://127.0.0.1:3401", channel: "msedge", screenshot: "only-on-failure", trace: "retain-on-failure" },
   webServer: [
     {
       command: `"${path.join(backend, ".venv/Scripts/python.exe")}" tests/e2e_server.py`,
       cwd: backend,
       url: "http://127.0.0.1:8401/api/health",
-      timeout: 60_000,
+      timeout: 180_000, // loading the libraries can take a minute when they are not in memory
     },
     { command: "npx next build && npx next start -p 3401 -H 127.0.0.1", env, url: "http://127.0.0.1:3401", timeout: 180_000 },
   ],

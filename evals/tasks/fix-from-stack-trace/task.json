@@ -1,0 +1,11 @@
+{
+  "title": "A bug from a stack trace",
+  "request": "Our users report this crash. Fix its cause, and add a test that would have caught it.\n\nTraceback (most recent call last):\n  File \"report.py\", line 4, in <module>\n    print(summary([Line('brush', 3, 4.5), Line('paint', 2, 10.0, 50)]))\n  File \"invoice.py\", line 26, in summary\n    rows = [f\"{line.description.ljust(longest)}  {line_total(line):>8.2f}\" for line in lines]\n  File \"invoice.py\", line 15, in line_total\n    return line.quantity * line.unit_price * (1 - line.discount_percent / 100)\nTypeError: unsupported operand type(s) for /: 'NoneType' and 'int'",
+  "tests": [
+    "python",
+    "-m",
+    "unittest",
+    "discover",
+    "tests"
+  ]
+}

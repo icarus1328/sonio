@@ -217,6 +217,11 @@ class WindowsIsolation:
                 )
             args = [self._programs.reachable(a, sid) for a in args]
             env = self._in_container(env, sid)
+            # Windows sets the folder for temporary files of a container to this one, whatever TEMP says, and does
+            # not make it. Without it programs put their temporary files into the folder they run in: the project.
+            if local := env.get("LOCALAPPDATA"):
+                with contextlib.suppress(OSError):
+                    (Path(local) / "Packages" / f"sonio.{owner}" / "AC" / "Temp").mkdir(parents=True, exist_ok=True)
         started = time.monotonic()
         job = _create_job(limits)
         with self._create_lock:

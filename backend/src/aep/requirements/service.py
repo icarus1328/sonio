@@ -41,7 +41,7 @@ log = logging.getLogger(__name__)
 ROLE = "requirements_writer"
 _LABEL = "Blueprint"
 _PRIORITY = 5  # somebody is waiting for the answer, so it goes before the next step of a running workflow
-_MAX_TEXT = 20_000
+_MAX_TEXT = 400_000
 _MAX_FILES = 5
 _RESERVED = 12_000
 

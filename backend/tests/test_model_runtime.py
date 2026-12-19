@@ -9,7 +9,7 @@ import pytest
 from pydantic import BaseModel, Field
 from scripted import ScriptedProvider
 
-from aep.database.models import ModelConfiguration, ModelEvaluation, RoleModel
+from aep.database.models import ModelConfiguration, RoleModel
 from aep.domain.errors import (
     ConflictError,
     DegenerateOutputError,
@@ -367,17 +367,6 @@ def test_a_model_from_an_earlier_version_gets_reasoning_defaults_once(db, machin
     registry.providers["scripted"].models = [info("t", 2, **{**reasoning, "thinking_levels": ["off", "on"]})]
     registry.refresh()
     assert registry.get(model.id).reasoning_effort is None  # this level no longer exists
-
-
-def test_recommendation_uses_latest_measurements_only(db, machine):
-    registry = ModelRegistry(db, {"scripted": Catalogue(info("a", 9), info("b", 2))}, 6000)
-    registry.refresh()
-    assert registry.recommendation() is None
-    ids = {m.model_ref: m.id for m in registry.all_models()}
-    for ref, score in [("a", 0.9), ("b", 0.6), ("a", 0.5)]:
-        with db.session() as s:
-            s.add(ModelEvaluation(model_id=ids[ref], suite_version="1", status="COMPLETED", score=score))
-    assert registry.recommendation()["model_ref"] == "b"
 
 
 class Answer(BaseModel):

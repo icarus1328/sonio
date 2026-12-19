@@ -3,7 +3,7 @@
 import ast
 import fnmatch
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -13,11 +13,17 @@ from aep.execution.paths import PROTECTED, is_secret, resolve_in_workspace
 from aep.git_integration.repository import GitRepository
 from aep.model_runtime.types import ToolSpec
 from aep.testing.python_toolchain import python_syntax_problem
+from aep.tools.patch import PatchError
+from aep.tools.patch import apply as apply_patch
+from aep.tools.patch import parse as parse_patch
 
-_MAX_READ_CHARS = 16_000
+_MAX_READ_CHARS = 60_000
+_READ_LINES = 600
+_MAX_FILES = 300
 _MAX_WRITE_CHARS = 200_000
-_MAX_MATCHES = 40
+_MAX_MATCHES = 60
 _MAX_EARLY_FINISHES = 2
+_RANGE = re.compile(r"(\d+)\s*(?:-|:|\.\.|,|to)\s*(\d+)")
 
 
 def _spec(name: str, description: str, optional: tuple[str, ...] = (), **properties: str) -> ToolSpec:
@@ -32,9 +38,30 @@ def _spec(name: str, description: str, optional: tuple[str, ...] = (), **propert
 SPECS = {
     s.name: s
     for s in [
-        _spec("list_files", "List all files in the project."),
-        _spec("read_file", "Read a text file.", path="File path from the project root"),
-        _spec("search_text", "Find lines containing some text, in all files.", text="Text to find, not a pattern"),
+        _spec(
+            "find_files",
+            "List files of the project whose path fits a pattern, the newest first. Leave the pattern out for all.",
+            optional=("pattern",),
+            pattern="A pattern such as src/**/*.ts or *.md. ** also goes through folders",
+        ),
+        _spec(
+            "read_file",
+            "Read a text file. Every line comes with its number. Long files come in parts: ask for the next one.",
+            optional=("start", "lines"),
+            path="File path from the project root",
+            start="The first line to read. Default 1",
+            lines="How many lines to read, default 600. Or a range of lines such as 120-200",
+        ),
+        _spec(
+            "search",
+            "Find lines that fit a regular expression, in the files of the project. Each match comes with its file "
+            "and line number.",
+            optional=("files", "ignore_case", "limit"),
+            pattern="A regular expression, as in Python. Escape characters such as ( and . to find them as they are",
+            files="Only look in files whose path fits this pattern, such as src/**/*.py",
+            ignore_case="true to ignore the difference between capital and small letters",
+            limit="The most matches to return. Default 60",
+        ),
         _spec(
             "write_file",
             "Create a file or replace its whole content.",
@@ -50,31 +77,26 @@ SPECS = {
         ),
         _spec(
             "delete_file",
-            "Delete a file that was created in this task and is not needed. Older files cannot be deleted.",
+            "Delete a file of the project.",
             path="File path from the project root",
         ),
         _spec(
-            "run_command",
-            "Run one command in the project and return its output and exit code, for example to start the program as "
-            "its user would, to install packages, or to run one test file. Any program of this computer can be used, "
-            "in the command prompt of Windows, so && and > work. Python and JavaScript projects run in a copy: "
-            "only packages installed with `pip install <name>` or `npm install <name>` stay, so change files with "
-            "the other tools. In projects with a sonio.json, files that a command makes stay. Nothing outside the "
-            "project can be changed. It ends after 2 minutes, unless you allow more. Do not start "
-            "servers that never end.",
-            optional=("folder", "seconds"),
-            command="The command line",
-            seconds="How long it may take, at most 900, for long downloads and builds",
-            folder="Folder of the project to run it in. Leave it out for the project root",
-        ),
-        _spec(
             "run_script",
-            "Run a short script in the project's language and return what it prints. Use it to calculate expected "
-            "values and to see what code really does, instead of working things out in your head. It runs in a "
-            "temporary copy of the project: changes it makes to files are discarded.",
+            "Run a short Python script and return what it prints. Use it to calculate expected values and to see what "
+            "code really does, instead of working things out in your head. It runs where your commands run, so it "
+            "reaches a server that you started.",
             code="The script, as if it were a file in the project root. Print what you want to know",
         ),
-        _spec("run_tests", "Build the project and run its tests. Returns the real output."),
+        _spec(
+            "apply_patch",
+            "Change, create and delete files with one patch. It starts with the line *** Begin Patch and ends with "
+            "*** End Patch. Between them, each file has a line *** Update File: path, *** Add File: path or "
+            "*** Delete File: path. Under Update File, a part starts with @@ (optionally followed by a line above the "
+            "change, such as the head of its function), then lines of the file with a space in front, lines to remove "
+            "with - and lines to add with +. Every line of an added file starts with +. Either the whole patch is "
+            "applied or nothing.",
+            patch="The whole patch, from *** Begin Patch to *** End Patch",
+        ),
         _spec("finish", "Report that the task is done.", summary="What you did, in one or two sentences"),
     ]
 }
@@ -90,6 +112,65 @@ def _renamed(spec: ToolSpec, arguments: dict[str, Any]) -> dict[str, Any]:
     if len(missing) == 1 and len(unknown) == 1:
         return {missing[0] if k == unknown[0] else k: v for k, v in arguments.items()}
     return arguments
+
+
+_KINDS: dict[str, tuple[type, str]] = {
+    "array": (list, "a list, written as a JSON array such as [..., ...]"),
+    "object": (dict, "an object with named values"),
+    "string": (str, "one text"),
+}
+
+
+def _named(value: object) -> str:
+    return {str: "a text", list: "a list", dict: "an object", bool: "true or false"}.get(type(value), "a number")
+
+
+def wrong_arguments(spec: ToolSpec, arguments: dict[str, Any]) -> str | None:
+    """What is wrong with the arguments of a call, in words that let the model call again correctly. None if nothing.
+
+    A list that arrives as text is refused and not guessed at: read as it is, every character would be an item.
+    """
+    properties = spec.parameters.get("properties", {})
+    missing = [k for k in spec.parameters.get("required", []) if arguments.get(k) is None]
+    if missing:
+        return f"{spec.name} needs: {', '.join(missing)}. Call it again with all of them."
+    for name, value in arguments.items():
+        schema = properties.get(name)
+        if schema is None or value is None:
+            continue
+        if problem := _wrong(f"`{name}`", value, schema):
+            return f"{problem} Call {spec.name} again."
+    return None
+
+
+def _wrong(name: str, value: object, schema: dict[str, Any]) -> str | None:
+    kind = schema.get("type")
+    wanted = _KINDS.get(str(kind))
+    if wanted is None:  # numbers and true or false: a tool reads them from a text as well
+        return f"{name} cannot be {_named(value)}." if isinstance(value, list | dict) else None
+    if not isinstance(value, wanted[0]):
+        if kind == "string" and isinstance(value, int | float):
+            return None
+        return f"{name} must be {wanted[1]}, not {_named(value)}."
+    if isinstance(value, list) and isinstance(schema.get("items"), dict):
+        for number, item in enumerate(value, 1):
+            if problem := _wrong(f"Item {number} of {name}", item, schema["items"]):
+                return problem
+    if isinstance(value, dict):
+        if missing := [k for k in schema.get("required", []) if value.get(k) is None]:
+            return f"{name} needs: {', '.join(missing)}."
+        for key, inner in value.items():
+            if key in schema.get("properties", {}) and inner is not None:
+                if problem := _wrong(f"`{key}` in {name[0].lower()}{name[1:]}", inner, schema["properties"][key]):
+                    return problem
+    return None
+
+
+def _glob(pattern: str) -> re.Pattern[str]:
+    """A pattern for paths with forward slashes: * stays in a folder, ** goes through folders."""
+    parts = re.split(r"(\*\*/|\*\*|\*|\?)", pattern)
+    found = {"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]"}
+    return re.compile("".join(found.get(p, re.escape(p)) for p in parts))
 
 
 @dataclass(frozen=True)
@@ -116,6 +197,7 @@ class Actions:
     run_script: Callable[[str], ToolResult]  # takes the path of a script in the project
     check_finish: Callable[[], str | None] = lambda: None  # always refuses
     check_quality: Callable[[], str | None] = lambda: None  # refuses a limited number of times
+    affected: Callable[[str], ToolResult] = lambda _: ToolResult(False, "Not available.")
     run_command: Callable[[str, str, float], ToolResult] = lambda *_: ToolResult(False, "Not available.")
     syntax_problem: Callable[[str, str], str | None] = lambda path, content: (
         python_syntax_problem(path, content) if path.endswith(".py") else None
@@ -124,20 +206,36 @@ class Actions:
     scratch: str = "_aep_scratch.py"  # where run_script puts its script
 
 
+Extra = Mapping[str, tuple[ToolSpec, Callable[[dict[str, Any]], ToolResult]]]
+
+
 class Toolbox:
-    def __init__(self, workspace: Path, permissions: Permissions, actions: Actions) -> None:
+    def __init__(self, workspace: Path, permissions: Permissions, actions: Actions, extra: Extra | None = None) -> None:
+        """`extra` are tools of one kind of agent, such as handing out tasks. Their arguments are checked against
+        what the tool says it takes, and then given to it as they are."""
         self._workspace = workspace
         self._permissions = permissions
         self._actions = actions
+        self._extra = dict(extra or {})
         self._unchanged_result: ToolResult | None = None
         self._early_finishes = {"checks": 0, "quality": 0}
 
     @property
     def specs(self) -> list[ToolSpec]:
-        return [spec for name, spec in SPECS.items() if name in self._permissions.tools]
+        own = [s for n, s in SPECS.items() if n in self._permissions.tools and n not in self._extra]
+        return [*own, *(spec for spec, _ in self._extra.values())]
 
     def execute(self, name: str, arguments: dict[str, Any]) -> ToolResult:
         """Run one tool call. Problems the model can fix are returned to it, not raised."""
+        if name in self._extra:
+            spec, run = self._extra[name]
+            arguments = _renamed(spec, arguments)
+            if problem := wrong_arguments(spec, arguments):
+                return ToolResult(False, problem)
+            try:
+                return run(arguments)
+            except PolicyViolationError as exc:
+                return ToolResult(False, exc.message)
         if name not in SPECS or name not in self._permissions.tools:
             return ToolResult(False, f"There is no tool '{name}'. Available: {', '.join(s.name for s in self.specs)}.")
         arguments = _renamed(SPECS[name], arguments)
@@ -163,33 +261,79 @@ class Toolbox:
     def _relative(self, target: Path) -> str:
         return target.relative_to(Path(self._workspace).resolve()).as_posix()
 
-    def _list_files(self) -> ToolResult:
+    def _fitting(self, pattern: str) -> list[str]:
+        """Files whose path fits a pattern. A pattern without a folder is looked for in every folder."""
         files = self._files()
-        more = f"\n... and {len(files) - 400} more" if len(files) > 400 else ""
-        return ToolResult(True, "\n".join(files[:400]) + more if files else "The project has no files.")
+        if not pattern.strip():
+            return files
+        wanted = pattern.strip().replace("\\", "/").lstrip("./")
+        expression = _glob(wanted if "/" in wanted else f"**/{wanted}")
+        return [f for f in files if expression.fullmatch(f)]
 
-    def _read_file(self, path: str) -> ToolResult:
+    def _find_files(self, pattern: str = "") -> ToolResult:
+        found = self._fitting(pattern)
+        if not found:
+            return ToolResult(True, "No file fits." if pattern.strip() else "The project has no files.")
+
+        def changed(file: str) -> float:
+            try:
+                return (self._workspace / file).stat().st_mtime
+            except OSError:
+                return 0.0
+
+        found.sort(key=changed, reverse=True)
+        more = f"\n... and {len(found) - _MAX_FILES} more. Use a narrower pattern." if len(found) > _MAX_FILES else ""
+        return ToolResult(True, "\n".join(found[:_MAX_FILES]) + more)
+
+    def _read_file(self, path: str, start: str = "1", lines: str = "") -> ToolResult:
         target = resolve_in_workspace(self._workspace, path)
         if not target.is_file():
-            return ToolResult(False, f"{path} does not exist.")
-        text = target.read_text("utf-8")
-        if len(text) > _MAX_READ_CHARS:
-            text = f"{text[:_MAX_READ_CHARS]}\n... [file continues, {len(text)} characters in total]"
-        return ToolResult(True, text or "(the file is empty)")
+            return ToolResult(False, f"{path} does not exist. Use find_files to see what is there.")
+        try:
+            # A range such as 1-200 or 1:200, in either argument, is what many models write.
+            if span := next((m for v in (lines, start) if (m := _RANGE.fullmatch(v.strip()))), None):
+                first = max(int(span[1]), 1)
+                count = max(int(span[2]) - first + 1, 1)
+            else:
+                first, count = max(int(start or 1), 1), max(int(lines or _READ_LINES), 1)
+        except ValueError:
+            return ToolResult(False, "start and lines are whole numbers, or lines is a range such as 120-200.")
+        text = target.read_text("utf-8", errors="replace").splitlines()
+        if not text:
+            return ToolResult(True, "(the file is empty)")
+        if first > len(text):
+            return ToolResult(False, f"{path} has only {len(text)} lines.")
+        shown, size = [], 0
+        for number, line in enumerate(text[first - 1 : first - 1 + count], first):
+            line = line if len(line) <= 1000 else f"{line[:1000]} ... [line cut, {len(line)} characters]"
+            size += len(line) + 8
+            if size > _MAX_READ_CHARS:
+                break
+            shown.append(f"{number:>5}\t{line}")
+        last = first + len(shown) - 1
+        rest = f"\n[lines {first} to {last} of {len(text)}. Read on with start={last + 1}]" if last < len(text) else ""
+        return ToolResult(True, "\n".join(shown) + rest)
 
-    def _search_text(self, text: str) -> ToolResult:
-        if not text.strip():
-            return ToolResult(False, "The search text is empty.")
-        matches = []
-        for file in self._files():
+    def _search(self, pattern: str, files: str = "", ignore_case: str = "", limit: str = "") -> ToolResult:
+        try:
+            expression = re.compile(pattern, re.IGNORECASE if ignore_case.strip().lower() == "true" else 0)
+            most = min(max(int(limit or _MAX_MATCHES), 1), 500)
+        except (re.error, ValueError) as exc:
+            return ToolResult(False, f"The pattern or the limit is not valid: {exc}")
+        matches: list[str] = []
+        for file in self._fitting(files):
             path = self._workspace / file
-            if path.stat().st_size > 1_000_000:
-                continue
-            for number, line in enumerate(path.read_text("utf-8", errors="replace").splitlines(), 1):
-                if text in line:
+            try:
+                if path.stat().st_size > 2_000_000:
+                    continue
+                content = path.read_text("utf-8")
+            except (OSError, UnicodeError):
+                continue  # not a text file
+            for number, line in enumerate(content.splitlines(), 1):
+                if expression.search(line):
                     matches.append(f"{file}:{number}: {line.strip()[:200]}")
-                    if len(matches) >= _MAX_MATCHES:
-                        return ToolResult(True, "\n".join([*matches, "... more matches omitted"]))
+                    if len(matches) >= most:
+                        return ToolResult(True, "\n".join([*matches, f"... stopped after {most} matches"]))
         return ToolResult(True, "\n".join(matches) or "No matches.")
 
     def _check_write(self, path: str) -> tuple[Path, str]:
@@ -224,8 +368,6 @@ class Toolbox:
         target, relative = self._check_write(path)
         if not target.is_file():
             return ToolResult(False, f"{relative} does not exist.")
-        if not self._actions.is_new(relative):
-            return ToolResult(False, f"{relative} is older than this task and cannot be deleted.")
         target.unlink()
         self._unchanged_result = None
         return ToolResult(True, f"Deleted {relative}.")
@@ -240,6 +382,46 @@ class Toolbox:
         if problem := self._actions.syntax_problem(relative, content):
             return ToolResult(False, f"{relative} was saved but has {problem}")
         return ToolResult(True, f"Saved {relative} ({content.count(chr(10)) + 1} lines).{note}")
+
+    def _apply_patch(self, patch: str) -> ToolResult:
+        """Everything is worked out first, and written only if every part fits and may be written."""
+        try:
+            changes = parse_patch(strip_code_fence(patch))
+            writes: list[tuple[Path, str, str]] = []
+            deletes: list[tuple[Path, str]] = []
+            for change in changes:
+                target, relative = self._check_write(change.path)
+                if change.kind == "add":
+                    content = "\n".join(change.content) + "\n"
+                    if len(content) > _MAX_WRITE_CHARS:
+                        raise PatchError(f"{relative} is too long. Split it into smaller files.")
+                    writes.append((target, relative, content))
+                    continue
+                if not target.is_file():
+                    raise PatchError(f"{relative} does not exist. Use *** Add File: for a new file.")
+                if change.kind == "delete":
+                    deletes.append((target, relative))
+                    continue
+                content = apply_patch(target.read_text("utf-8"), change)
+                if change.move_to:
+                    moved, new_name = self._check_write(change.move_to)
+                    deletes.append((target, relative))
+                    target, relative = moved, new_name
+                writes.append((target, relative, content))
+        except PatchError as exc:
+            return ToolResult(False, f"{exc} Nothing was changed.")
+        done, problems = [], []
+        for target, relative in deletes:
+            target.unlink()
+            done.append(f"deleted {relative}")
+        for target, relative, content in writes:
+            saved = self._store(target, relative, content)
+            done.append(saved.text.removesuffix(".").replace("Saved", "saved", 1) if saved.ok else f"saved {relative}")
+            if not saved.ok:
+                problems.append(saved.text)
+        self._unchanged_result = None
+        text = "Applied: " + "; ".join(done) + "."
+        return ToolResult(not problems, text + "".join(f"\n{p}" for p in problems))
 
     def _run_tests(self) -> ToolResult:
         if self._unchanged_result:

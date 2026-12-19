@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from aep.domain.errors import OperationCancelled
-from aep.execution.paths import PROTECTED
+from aep.execution.paths import PROTECTED, is_secret
 
 log = logging.getLogger(__name__)
 
@@ -129,7 +129,8 @@ def link_packages(installed: Path, target: Path) -> None:
 
 
 def entries(workspace: Path, packages: list[str]) -> Iterator[tuple[os.DirEntry[str], str]]:
-    """Files and folders to copy, each folder before its content. Links are left out, because they can lead anywhere.
+    """Files and folders to copy, each folder before its content. Links are left out, because they can lead anywhere,
+    and so are files that hold credentials, such as .env.
 
     Folders with installed npm packages are added to `packages` instead.
     """
@@ -145,6 +146,10 @@ def entries(workspace: Path, packages: list[str]) -> Iterator[tuple[os.DirEntry[
                 if packed:
                     packages.append(prefix + entry.name)
                 if entry.name.lower() in SKIPPED:
+                    continue
+                # Keys and passwords of the developer stay out of every copy: what an agent can read there, it can
+                # print, and what it prints is sent to its model.
+                if is_secret(entry.name) and not entry.is_dir():
                     continue
                 yield entry, prefix + entry.name
                 if entry.is_dir():

@@ -18,13 +18,17 @@ The platform runs code written by a language model. Treat that code as untrusted
 | The model writes outside its task | Each tool call is checked against the task's files. Links and Windows path tricks are resolved first | Toolbox |
 | Secrets leak through environment variables | Commands get a small, constructed environment | Broker |
 | A command plants links or files in the project | Only plain files are taken from the lasting copy of a project in another language, after checking each path. Git folders are never taken | Sandbox |
-| Unknown packages are installed | **Off by default.** With `AEP_ASK_FOR_PACKAGES=true`, only approved [Python](../shared/approved-python-packages.txt) and [npm](../shared/approved-npm-packages.txt) packages install without asking. Other package managers are not covered | Workflow approval |
+| An agent uses Git to run a program on this computer | The project's own repository is never writable from a container, and the platform runs no Git command in a repository that code in a container could change. Agents work with a repository of their own in the copy, which only reads the project's history | `test_git_works_in_the_copy_and_a_commit_reaches_the_project` |
+| An agent reads a page on this computer through `web_fetch`, such as Sonio's own API | The platform fetches pages itself, so it refuses every address that is not on the internet, also after a redirection | `test_the_web_is_read_as_text_but_never_this_computer` |
+| Unknown packages are installed | **Not prevented.** Agents install what they choose, from any registry, inside the container. The container has the internet while they work. What they install cannot reach the rest of this computer | - |
 | An npm package runs a program while it is installed | Install scripts are switched off. npm runs confined in an empty folder, with a cleaned `package.json`, from the official registry only. Only `node_modules` is taken from there | npm option, Windows kernel |
 | Project code reads the API keys of cloud providers | They are encrypted for your Windows account, in `secrets\`. Only that account can open the folder, and containers cannot | Windows kernel |
 | A wrong name downloads something else | Only models that the library on ollama.com lists can be downloaded, by Ollama, which checks the files | Backend |
 | A website you visit calls the API | The API listens on 127.0.0.1 and checks the Host and Origin headers | Backend |
 | An imported repository runs Git hooks | Hooks are disabled for every Git command | Git options |
 | A repository link makes Git do something else | Only `github.com` links are accepted, and they are rebuilt from their parts. Links with a password are refused. Git may use HTTPS only and does not fetch submodules | Import, Git options |
+| A page that agents try out attacks the browser, or reaches your files, sign-ins or local services | Edge or Chrome runs with an empty profile of its own, which is deleted afterwards, and its own sandbox. Every request to another address than the servers of this project is refused | Browser |
+| Something is published by mistake | Only you can open a pull request, in a window that names the repository, branch and account. One branch is sent, never with force | Interface, Git options |
 | Your work is overwritten | Imports are copies without a remote; each request has its own branch; you merge | Git strategy |
 
 If Windows cannot make the container, the platform refuses to run project code. Two settings allow weaker isolation, and **Neural Core** then says so. Leave both false:
@@ -38,6 +42,7 @@ If Windows cannot make the container, the platform refuses to run project code. 
 
 - Windows keeps a small profile for each project's container. It is removed with the project.
 - Programs that containers may not open, or that do not work in one, are copied to `tools\programs`: Node.js, Python, Java and Maven, if you have them. The originals stay as they are. In the copy of Node.js, the name of an internal pipe is changed; the copy of Python gets one more file. Programs over 300 MB are not copied, except Python and Java.
+- `scripts\busybox.ps1` downloads one program, busybox for Windows (under 1 MB), from the site of its author into `tools\busybox`, and accepts only the file with the SHA-256 written in the script. Agents use it as a Unix shell (`shell=bash`). It runs inside the container like every other command of an agent and gets no rights beyond it. Without the file, agents have cmd and PowerShell only.
 - Containers may see the names of what is in Sonio's main folder, `tools`, `runs` and `sandboxes`, but not open it. Names in `projects` stay hidden.
 - While Java projects are used, a free drive letter, usually `Z:`, shows Sonio's folder. Java needs that to find out where files are. It disappears when Sonio stops, or at the latest when you sign out.
 
@@ -47,6 +52,8 @@ Until 2026-12-16, project code ran in the project folder. It could replace the G
 
 - **Some commands can use the internet:** those that install packages, all commands of agents in projects of other languages, because their tools download while they build, and programs that you start with the play button. They cannot read your files, but they could send away the project itself. Do not give Sonio code that must not leave the computer together with packages you do not trust.
 - **A web application that you open from the play button runs in your browser,** as any website does. Only its server is confined.
+- **The browser that tries out pages runs under your account,** not in the project's container, because it could not start there. It is confined like every page you visit.
+- **A cloud model as the last resort sends code away without asking again.** It is off until you choose one for a project. The activity log says when it is used.
 - **Agents choose and install packages themselves.** A model can pick a malicious package, or one whose name it made up and somebody else registered. Package managers of other languages may also run install scripts. All of this runs in the container, but with the abilities listed here.
 - **Code can read and change its own project's copy,** including what it downloaded, so a malicious package can falsify the tests of the project that uses it.
 - **Windows containers are not virtual machines.** They are what the Microsoft Edge browser uses for web pages. An unknown flaw in Windows could let code out. Programs and Windows files that every account may read can be read.
@@ -62,8 +69,10 @@ Until 2026-12-16, project code ran in the project folder. It could replace the G
 
 `setup.ps1` generates the database password and stores it only in `.env`, which Git ignores. Configuration objects hide connection strings, so they do not reach logs. To change the password, change it in PostgreSQL for the role `aep` and edit `.env`.
 
-**GitHub.** You sign in on GitHub's own page. Git Credential Manager, a part of Git for Windows, keeps the access in Windows. Sonio stores only the account name, in `secrets\github.json`, asks for the token when it lists repositories, and sends it only to GitHub. It never pushes. **Disconnect** makes Sonio forget the account; to sign out of the computer as well, run `git credential-manager github logout <account>`.
+**GitHub.** You sign in on GitHub's own page. Git Credential Manager, a part of Git for Windows, keeps the access in Windows. Sonio stores only the account name, in `secrets\github.json`, asks for the token when it lists repositories or opens a pull request, and sends it only to GitHub. It pushes only when you open a pull request. **Disconnect** makes Sonio forget the account; to sign out of the computer as well, run `git credential-manager github logout <account>`.
 
 API keys are entered in **Neural Core** and stored encrypted, not in the database or `.env`. The interface only ever gets the last four characters back. Keys do not appear in logs, transcripts or error messages. A key is sent only to the address it was entered for.
+
+Agents do not get at secrets either. Their file tools refuse files that look like credentials (`.env`, `*.pem`, `*.key`, SSH keys), and such files of a project are not copied into the sandbox where their commands run, so a command cannot print them. Commands get none of the platform's environment variables that could hold a key, and Windows refuses them the platform's own files. `tests/test_secrets.py` tries all of this with real commands. A project whose program needs its `.env` to run does not find it in the sandbox: give agents a `.env.example`.
 
 Model prompts, answers, commands and output are stored in the local database. The platform itself contacts the internet only to download packages from PyPI and npm, whatever the commands of agents download, the list of models from ollama.com when you open **Neural Core**, repositories from GitHub when you give a link, and cloud models if you connect them. For GitHub, Git uses the GitHub sign-in stored on this computer; the platform never sees or stores it. Ollama and Next.js have their own settings; the scripts turn off Next.js telemetry.

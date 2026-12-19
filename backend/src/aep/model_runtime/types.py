@@ -49,6 +49,8 @@ class ChatRequest:
     keep_alive: str = "10m"
     seed: int | None = None
     supports_thinking: bool = False
+    # Called with every piece of the answer while it is written: its kind (text, thinking or tool) and the piece.
+    on_piece: Callable[[str, str], None] | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -63,6 +65,9 @@ class ChatResult:
     total_ms: int
     finish_reason: str
     state: Any = None  # see Message.state
+    # Parts of prompt_tokens that a provider read from its cache, or wrote to it. Both have a price of their own.
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
 
     @property
     def tokens_per_second(self) -> float | None:
