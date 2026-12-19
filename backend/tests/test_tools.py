@@ -559,6 +559,6 @@ def test_a_step_in_the_browser_is_named_as_a_whole():
     from aep.orchestration.lead import _said
 
     step = ToolCall(tool="browser", arguments={"action": "fill", "number": 3, "text": "Mia"})
-    assert _said(step) == ["browser fill 3 Mia"]
-    assert _said(ToolCall(tool="browser", arguments={"action": "look"})) == ["browser look"]
+    assert _said(step) == ["browser fill 3 Mia", "fill 3 Mia"]
+    assert _said(ToolCall(tool="browser", arguments={"action": "look"})) == ["browser look", "look"]
     assert _said(ToolCall(tool="run_command", arguments={"command": "dir", "seconds": 5})) == ["dir", 5]

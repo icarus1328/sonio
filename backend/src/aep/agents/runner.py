@@ -363,11 +363,13 @@ class AgentRunner:
         scope: Scope,
         cancelled: Cancelled,
         model: ModelConfiguration | None = None,
+        effort: str | None = None,
     ) -> Iterator[AgentSession]:
+        """`effort` is how hard this agent thinks here, if the developer set that. Else the model's own setting."""
         definition = self.registry.get(role)
         model = model or self.gateway.registry.for_role(role)
         guide = guide_for(activity) if model.use_skills else None
-        effort = (model.careful_effort if activity in CAREFUL else None) or model.reasoning_effort
+        effort = effort or (model.careful_effort if activity in CAREFUL else None) or model.reasoning_effort
         earlier = self._interrupted(role, purpose, scope)
         restored = load_messages(earlier.conversation or []) if earlier else None
         run_id = earlier.id if earlier else new_id()

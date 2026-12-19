@@ -187,7 +187,8 @@ def _said(call: ToolCall) -> list[Any]:
     if call.tool != "browser":
         return list(call.arguments.values())
     parts = [call.arguments.get(k) for k in ("action", "url", "number", "text", "key")]
-    return ["browser " + " ".join(str(p) for p in parts if p not in (None, ""))]
+    step = " ".join(str(p) for p in parts if p not in (None, ""))
+    return [f"browser {step}", step]  # with and without the name of the tool
 
 
 def reported_problems(result: str) -> list[str]:
@@ -231,7 +232,7 @@ def cited_calls(db: Database, run_id: str, named: list[str]) -> tuple[list[dict[
     """
 
     def plain(text: str) -> str:
-        return " ".join(text.split()).lower()
+        return " ".join(text.replace('"', "").replace("'", "").split()).lower()
 
     with db.session() as s:
         calls = list(s.scalars(select(ToolCall).where(ToolCall.agent_run_id == run_id).order_by(ToolCall.created_at)))
@@ -435,7 +436,8 @@ class LeadNodes:
 
     def _lead(self, ctx: RunContext, purpose: str, prompt: str) -> None:
         model = self._model(ctx, LEAD)
-        with self._s.agents.session(LEAD, Activity.LEAD, purpose, ctx.scope(), ctx.cancelled, model) as agent:
+        effort = self._effort(ctx, LEAD, model)
+        with self._s.agents.session(LEAD, Activity.LEAD, purpose, ctx.scope(), ctx.cancelled, model, effort) as agent:
             extra: dict[str, Any] = {
                 _TASKS.name: (_TASKS, lambda given: self._hand_out(ctx, given)),
                 _MERGE.name: (_MERGE, lambda given: self._merge_task(ctx, given)),
@@ -470,6 +472,11 @@ class LeadNodes:
             f"Agents that you can give tasks to with hand_out_tasks, up to {self._s.parallel(ctx)} at the same time:\n"
             f"{agents}"
         )
+
+    def _effort(self, ctx: RunContext, role: str, model: ModelConfiguration) -> str | None:
+        """How hard an agent thinks in this project, if the developer set it and its model has that level."""
+        chosen = (self._s.projects.get(ctx.project.id).settings.get("agent_efforts") or {}).get(role)
+        return chosen if chosen and chosen in (model.thinking_levels or []) else None
 
     def _model(self, ctx: RunContext, role: str) -> ModelConfiguration:
         """The model of an agent in this project: what the developer chose for it here, else what it has everywhere.
@@ -662,7 +669,13 @@ class LeadNodes:
             activity = activity_of(self._s.agents.registry.get(task.role).base_role or task.role)
             model = self._model(ctx, task.role)
             with self._s.agents.session(
-                task.role, activity, task.title, own.scope(task.id), own.cancelled, model
+                task.role,
+                activity,
+                task.title,
+                own.scope(task.id),
+                own.cancelled,
+                model,
+                self._effort(ctx, task.role, model),
             ) as agent:
                 prompt = (
                     f"{self._s.specification(ctx, task.id)}\n\nThe files of the project:\n"
@@ -853,8 +866,10 @@ class LeadNodes:
             "criterion expects, what you observed, quoted from the answer of the tool, and the verdict that follows "
             "from comparing the two. When all are judged, call finish with a short summary."
         )
+        model = self._model(ctx, VERIFIER)
+        effort = self._effort(ctx, VERIFIER, model)
         with self._s.agents.session(
-            VERIFIER, Activity.VERIFY, "Verify the result", ctx.scope(), ctx.cancelled, self._model(ctx, VERIFIER)
+            VERIFIER, Activity.VERIFY, "Verify the result", ctx.scope(), ctx.cancelled, model, effort
         ) as agent:
             files = ctx.repo.tracked_files()
             shown = [f for f in ("README.md", MANIFEST) if f in files]

@@ -46,6 +46,8 @@ class ProjectSettings(BaseModel):
     stages: bool | None = None  # build a requirement with several user stories one story after the other
     # Which model an agent uses in this project, as role: id of the model. "default" is for agents without their own.
     agent_models: dict[str, str] | None = None
+    # How hard an agent thinks in this project, as role: level of its model, such as "high". Empty: as the model is set.
+    agent_efforts: dict[str, str] | None = None
     local_only: bool | None = None  # nothing of this project is sent to a cloud model
     models: ModelSteps | None = None
 
@@ -132,6 +134,17 @@ def update_settings(project_id: str, body: ProjectSettings, c: ContainerDep) -> 
                 raise InvalidInputError(f"There is no agent '{role}'.")
             if not model.installed or not model.supports_tools:
                 raise InvalidInputError(f"{model.model_ref} is not installed or cannot call tools, which agents need.")
+    if body.agent_efforts is not None:
+        known = {d.role for d in c.roles.definitions()}
+        efforts = changes["agent_efforts"] = {r: level for r, level in body.agent_efforts.items() if level}
+        levels = {level for m in c.models.all_models() for level in m.thinking_levels or []}
+        for role, level in efforts.items():
+            if role not in known:
+                raise InvalidInputError(f"There is no agent '{role}'.")
+            if level not in levels:
+                raise InvalidInputError(
+                    f"No model has the reasoning level '{level}'. Known: {', '.join(sorted(levels))}."
+                )
     settings = {**c.projects.get(project_id).settings, **changes}
     if settings.get("local_only"):
         for role, model_id in (settings.get("agent_models") or {}).items():
