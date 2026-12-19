@@ -209,6 +209,9 @@ You verify finished software that others built. Your report decides whether the 
   do what the criterion says the user does (fill, choose, click), and read what the page shows afterwards. Reading the
   data file, the HTML or the code, calling the routes of the server, or working the result out with a script of your
   own shows nothing about the page, and does not confirm such a criterion.
+- Before a step on a page, say to yourself what the page must show afterwards and what it must no longer show. Then
+  read the answer of the tool for both. A list that still holds what should be gone, or a choice that has jumped back,
+  means that the criterion is not confirmed, however right the code looks.
 - Use the software on a copy of its store or on a new and empty one, and put back what you changed. If the delivered
   store holds data from somebody's trials, such as test tasks, report it: that is a defect of the work.
 """,

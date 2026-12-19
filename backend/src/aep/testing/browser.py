@@ -70,8 +70,12 @@ _LOOK = r"""
     const tag = e.tagName.toLowerCase();
     let what = tag === "a" ? "link" : tag === "input" ? `input ${e.type}` : tag;
     if (e.type === "checkbox" || e.type === "radio") what += e.checked ? " (on)" : " (off)";
+    else if (tag === "select") {
+      const chosen = e.selectedOptions[0];
+      what += ` (chosen now: "${chosen ? short(chosen.text, 30) : ""}") of `
+        + [...e.options].slice(0, 15).map(o => `"${short(o.text, 30)}"`).join(", ");
+    }
     else if ("value" in e && tag !== "button" && e.value) what += ` with "${short(e.value, 60)}"`;
-    if (tag === "select") what += ` of ${[...e.options].slice(0, 15).map(o => `"${short(o.text, 30)}"`).join(", ")}`;
     if (e.disabled) what += " (disabled)";
     elements.push(`[${n}] ${what}: ${label(e) || "(no name)"}`);
     if (!label(e)) wrong.push(`The ${what} number ${n} has no name that a user or a screen reader can see`);

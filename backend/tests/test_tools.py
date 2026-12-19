@@ -507,7 +507,7 @@ class H(http.server.BaseHTTPRequestHandler):
             body, kind = pathlib.Path('page.html').read_bytes(), 'text/html'
         self.send_response(200); self.send_header('Content-Type', kind); self.end_headers(); self.wfile.write(body)
 print('listening', flush=True)
-http.server.HTTPServer(('127.0.0.1', 8767), H).serve_forever()
+http.server.ThreadingHTTPServer(('127.0.0.1', 8767), H).serve_forever()
 """
 
 
@@ -527,7 +527,9 @@ def test_an_agent_uses_a_page_of_its_server_in_a_browser(platform_broker, ws):
         page = browser.use({"action": "open", "url": "http://127.0.0.1:8767/"})
         assert page.ok and 'Page "Names" at http://127.0.0.1:8767/' in page.text, page.text
         numbers = {
-            line.split(": ", 1)[1]: int(line[1 : line.index("]")]) for line in page.text.splitlines() if line[:1] == "["
+            line.rsplit(": ", 1)[1]: int(line[1 : line.index("]")])
+            for line in page.text.splitlines()
+            if line[:1] == "["
         }
         assert "A name is needed" in browser.use({"action": "click", "number": numbers["Add"]}).text
         for name in ("Mia", "Ben"):
@@ -538,6 +540,7 @@ def test_an_agent_uses_a_page_of_its_server_in_a_browser(platform_broker, ws):
         chosen = browser.use({"action": "fill", "number": show, "text": "Mia"})  # a list of choices
         text = chosen.text.split("What can be used:")[0]
         assert "Mia" in text and "Ben" not in text, chosen.text  # what the page shows after the choice
+        assert '(chosen now: "Mia")' in chosen.text and '(chosen now: "All")' in added.text
         assert "no such choice" in browser.use({"action": "fill", "number": show, "text": "Zoe"}).text
         assert "browser needs an action" in browser.use({"action": "dance"}).text
     finally:
