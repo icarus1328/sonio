@@ -42,6 +42,7 @@ If Windows cannot make the container, the platform refuses to run project code. 
 
 - Windows keeps a small profile for each project's container. It is removed with the project.
 - Programs that containers may not open, or that do not work in one, are copied to `tools\programs`: Node.js, Python, Java and Maven, if you have them. The originals stay as they are. In the copy of Node.js, the name of an internal pipe is changed; the copy of Python gets one more file. Programs over 300 MB are not copied, except Python and Java.
+- `scripts\busybox.ps1` downloads one program, busybox for Windows (under 1 MB), from the site of its author into `tools\busybox`, and accepts only the file with the SHA-256 written in the script. Agents use it as a Unix shell (`shell=bash`). It runs inside the container like every other command of an agent and gets no rights beyond it. Without the file, agents have cmd and PowerShell only.
 - Containers may see the names of what is in Sonio's main folder, `tools`, `runs` and `sandboxes`, but not open it. Names in `projects` stay hidden.
 - While Java projects are used, a free drive letter, usually `Z:`, shows Sonio's folder. Java needs that to find out where files are. It disappears when Sonio stops, or at the latest when you sign out.
 

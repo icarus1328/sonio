@@ -25,6 +25,10 @@ from aep.tools.toolbox import ToolResult
 
 _OUTPUT = 12_000
 _VOLATILE = {"SONIO_RC", "ERRORLEVEL", "CMDCMDLINE", "RANDOM", "TIME", "DATE", "CD", "PROMPT", "SONIO_COMMAND", "_"}
+_VOLATILE |= {"PWD", "OLDPWD", "SHLVL"}  # what a Unix shell keeps for itself
+_SH_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_EXTENSION = {"powershell": "ps1", "bash": "sh"}
+_NO_UNIX = "There is no Unix shell here. Use cmd, or give shell=powershell."
 _NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,30}")
 _UNKNOWN = "is not recognized as an internal or external command"
 _COULD_NOT_START = -1073741502  # 0xC0000142: a library of the program refused to start
@@ -32,6 +36,10 @@ _OTHER_SYSTEM = (
     "\n(This is the Windows command prompt. Commands of other systems such as ls, cat, rm, cp, mv and pwd work in "
     "PowerShell: give shell=powershell. grep is findstr here, or the tool search. A file is written with the file "
     "tools, not with a here-document.)"
+)
+_OTHER_SYSTEM_UNIX = (
+    "\n(This is the Windows command prompt. Commands of other systems such as ls, cat, grep, sed, rm, cp and mv, "
+    "and here-documents, work in the Unix shell: give shell=bash.)"
 )
 # `dir` in the command prompt asks Windows for the name of the drive, which code in a container may not read, so it
 # only says "Access is denied". Listing the folder itself is allowed, and PowerShell does just that.
@@ -67,13 +75,15 @@ class _Process:
     read: int = 0  # how much of its output the agent has seen
 
 
-def _lines(command: str) -> list[str]:
-    lines = [line for line in command.replace("\r\n", "\n").split("\n") if line.strip()]
+def _lines(command: str, whole: bool = False) -> list[str]:
+    """The lines of a command. `whole` keeps the empty ones, which are part of a here-document."""
+    every = command.replace("\r\n", "\n").split("\n")
+    lines = [line for line in every if line.strip()]
     if not lines:
         raise PolicyViolationError("The command is empty.")
     for line in lines:
         check_line(line)
-    return lines
+    return every if whole else lines
 
 
 def _env_of(file: Path) -> dict[str, str]:
@@ -115,13 +125,15 @@ class AgentShell:
     # One command
 
     def run(self, command: str, shell: str = "cmd", seconds: float = 120) -> ToolResult:
+        if shell == "bash" and not self.unix:
+            return ToolResult(False, _NO_UNIX)
         try:
-            lines = _lines(command)
+            lines = _lines(command, shell == "bash")
         except PolicyViolationError as exc:
             return ToolResult(False, exc.message)
         place, root = self._place(), self._broker.sandbox(self._workspace).files
         self._number += 1  # a new file each time: the last one can still be open for a moment
-        name = f"run-{self._number}.{'ps1' if shell == 'powershell' else 'cmd'}"
+        name = f"run-{self._number}.{_EXTENSION.get(shell, 'cmd')}"
         line = self._script(place / name, lines, shell, place, root)
         for old in [*place.glob("run-*"), place / "before.env", place / "after.env", place / "after.cwd"]:
             if old.name != name:
@@ -146,12 +158,13 @@ class AgentShell:
         where = f"\n(now in the folder {self._folder})" if self._folder else ""
         if result.ok:
             return ToolResult(True, output + where)
-        if shell != "powershell" and _UNKNOWN in output:
-            output += _OTHER_SYSTEM
+        other = _OTHER_SYSTEM_UNIX if self.unix else _OTHER_SYSTEM
+        if shell == "cmd" and _UNKNOWN in output:
+            output += other
         if result.exit_code == _COULD_NOT_START:
             output += (
                 "\n(The program could not start in this closed-off place. That happens to the Unix tools that come "
-                "with Git for Windows, such as bash, sh, ls, cat, grep and sed." + _OTHER_SYSTEM[2:]
+                "with Git for Windows, such as bash, sh, ls, cat, grep and sed." + other[2:]
             )
         if result.outcome == "timed_out":
             end = (
@@ -191,6 +204,11 @@ class AgentShell:
                 return
         repository.commit_all(commit.message)  # it could not be read, for example after `git gc`: everything then
 
+    @property
+    def unix(self) -> bool:
+        """Whether the agent can ask for a Unix shell."""
+        return self._broker.unix_shell(self._workspace) is not None
+
     def _place(self) -> Path:
         place = self._broker.sandbox(self._workspace).home / "sonio" / self._key
         place.mkdir(parents=True, exist_ok=True)
@@ -222,6 +240,26 @@ class AgentShell:
             ]
             file.write_text("\r\n".join(text) + "\r\n", "utf-8-sig")
             return f'powershell -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{file}"'
+        if shell == "bash":
+
+            def single(text: object) -> str:
+                return "'" + str(text).replace("'", "'\\''") + "'"
+
+            def path(file: Path | str) -> str:
+                return single(str(file).replace("\\", "/"))
+
+            text = [
+                *(f"export {n}={single(v)}" for n, v in self._variables.items() if _SH_NAME.fullmatch(n)),
+                *([f"cd {path(here)}"] if here else []),
+                f"env > {path(place / 'before.env')}",
+                # At the end of the shell, however it ends: also after `exit` and `set -e`.
+                f"sonio_end() {{ sonio_rc=$?; pwd > {path(place / 'after.cwd')}; env > {path(place / 'after.env')}; "
+                "exit $sonio_rc; }",
+                "trap sonio_end EXIT",
+                *lines,
+            ]
+            file.write_bytes(("\n".join(text) + "\n").encode("utf-8"))
+            return f'"{self._broker.unix_shell(self._workspace)}" sh "{file}"'
         if any(_DIR.search(line) for line in lines):
             helper = place / "dir.ps1"
             helper.write_text(_DIR_SCRIPT, "utf-8-sig")
@@ -257,8 +295,10 @@ class AgentShell:
     def start(self, name: str, command: str, shell: str = "cmd") -> ToolResult:
         if not _NAME.fullmatch(name):
             return ToolResult(False, "Give the program a short name of letters, digits, - and _.")
+        if shell == "bash" and not self.unix:
+            return ToolResult(False, _NO_UNIX)
         try:
-            lines = _lines(command)
+            lines = _lines(command, shell == "bash")
         except PolicyViolationError as exc:
             return ToolResult(False, exc.message)
         with self._lock:
@@ -268,7 +308,7 @@ class AgentShell:
             place, root = self._place(), self._broker.sandbox(self._workspace).files
             log = place / f"{name}.log"
             log.write_bytes(b"")
-            extension = "ps1" if shell == "powershell" else "cmd"
+            extension = _EXTENSION.get(shell, "cmd")
             inner = self._script(place / f"{name}.{extension}", lines, shell, place, root)
             outer = place / f"{name}-start.cmd"
             outer.write_text(f'@echo off\r\n{inner} > "{log}" 2>&1\r\n', "mbcs", errors="replace")

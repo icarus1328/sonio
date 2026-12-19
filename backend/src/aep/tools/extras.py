@@ -4,6 +4,7 @@ import ipaddress
 import re
 import socket
 from collections.abc import Callable
+from dataclasses import replace
 from html import unescape
 from typing import Any
 from urllib.parse import urljoin, urlsplit
@@ -15,6 +16,12 @@ from aep.tools.shell import AgentShell
 from aep.tools.toolbox import Extra, ToolResult
 
 _SHELL = {"type": "string", "enum": ["cmd", "powershell"], "description": "cmd unless you say otherwise"}
+_SHELL_UNIX = {
+    "type": "string",
+    "enum": ["cmd", "powershell", "bash"],
+    "description": "cmd unless you say otherwise. bash is a small Unix shell (busybox) with ls, cat, grep, sed, awk, "
+    "find and here-documents, where ; $? and /dev/null work. Programs such as python, node and git start in all three",
+}
 _PAGE = 20_000
 _STATES = ("pending", "in_progress", "done")
 
@@ -137,7 +144,10 @@ def agent_tools(shell: AgentShell, save_todo: Callable[[list[dict[str, str]]], N
     """The tools of one agent. `commands` is False for an agent that may only look."""
 
     def kind(given: dict[str, Any]) -> str:
-        return "powershell" if _text(given, "shell").lower() in ("powershell", "pwsh", "ps") else "cmd"
+        asked = _text(given, "shell").lower()
+        if asked in ("bash", "sh", "ash", "busybox", "unix"):
+            return "bash"
+        return "powershell" if asked in ("powershell", "pwsh", "ps") else "cmd"
 
     def run(given: dict[str, Any]) -> ToolResult:
         if not _text(given, "command"):
@@ -170,5 +180,11 @@ def agent_tools(shell: AgentShell, save_todo: Callable[[list[dict[str, str]]], N
         FETCH.name: (FETCH, lambda g: fetch(_text(g, "url"))),
     }
     if commands:
-        tools |= {RUN.name: (RUN, run), START.name: (START, start)}
+        run_spec, start_spec, unix = RUN, START, {"shell": _SHELL_UNIX}
+        if shell.unix:  # only named to the model where it is installed
+            run_spec, start_spec = (
+                replace(s, parameters={**s.parameters, "properties": {**s.parameters["properties"], **unix}})
+                for s in (RUN, START)
+            )
+        tools |= {RUN.name: (run_spec, run), START.name: (start_spec, start)}
     return tools

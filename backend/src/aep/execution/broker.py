@@ -356,6 +356,14 @@ class ExecutionBroker:
         # The name says nothing about the project, because other projects may see it.
         return Sandbox(self._settings.sandboxes_dir.resolve() / _owner(workspace))
 
+    def unix_shell(self, workspace: Path) -> str | None:
+        """A Unix shell that starts in a container, where the one of Git for Windows cannot. None if it is missing."""
+        program = self._settings.busybox
+        if not program.is_file():
+            return None
+        folder = self._isolation.search_path(str(program.parent), _owner(workspace))
+        return str(Path(folder) / program.name)
+
     def sandbox(self, workspace: Path) -> Sandbox:
         """The lasting work folder of a project. It is made when it is needed for the first time."""
         sandbox = self.sandbox_of(workspace)

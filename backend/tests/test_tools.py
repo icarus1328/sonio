@@ -237,12 +237,48 @@ def test_dir_lists_the_folder_and_commands_of_other_systems_get_a_hint(platform_
     assert not missing.ok and "File Not Found" in missing.text
     assert shell.run("mkdir dir && echo made").ok  # only the command is replaced, not the word
     unknown = shell.run("lsx -la")
-    assert not unknown.ok and "shell=powershell" in unknown.text
+    assert not unknown.ok and ("shell=bash" if shell.unix else "shell=powershell") in unknown.text
     bash = Path(r"C:\Program Files\Git\usr\bin\ls.exe")
     if bash.is_file():  # the Unix tools of Git cannot start in a container, and end without a word
         silent = shell.run(f'"{bash}"')
         assert not silent.ok and "could not start in this closed-off place" in silent.text
     assert "a.txt" in shell.run("ls", "powershell").text  # it is still in src
+
+
+def test_a_unix_shell_runs_in_the_sandbox(platform_broker, ws, settings, monkeypatch):
+    if not settings.busybox.is_file():
+        pytest.skip("busybox is not installed: scripts/busybox.ps1")
+    commit(ws[0], {"src/a.txt": "one\ntwo\n", "b.txt": "b"})
+    shell = shell_of(platform_broker, ws)
+    listed = shell.run("ls src; cat src/a.txt | grep -c o; echo rc=$?", "bash")
+    assert listed.ok and listed.text.split() == ["a.txt", "2", "rc=0"], listed.text
+    # A here-document keeps its empty lines, and the folder and the variables carry over to the other shells.
+    script = "export COLOUR=green\ncd src\ncat > note.txt <<'END'\nfirst\n\nlast $HOME\nEND\nwc -l < note.txt"
+    made = shell.run(script, "bash")
+    assert made.ok and made.text.split()[0] == "3" and "(now in the folder src)" in made.text, made.text
+    assert (ws[0] / "src/note.txt").read_text() == "first\n\nlast $HOME\n"
+    assert "green" in shell.run("echo %COLOUR%").text
+    assert "green in" in shell.run('echo "$COLOUR in $(pwd)" > /dev/null; echo "$COLOUR in $(pwd)"', "bash").text
+    failed = shell.run("false || exit 7", "bash")
+    assert not failed.ok and "(exit code 7)" in failed.text
+    assert "note.txt" in shell.run("ls", "bash").text  # still in src after the command that left the shell
+    assert "python" in shell.run("python --version 2>&1 | tr A-Z a-z", "bash").text  # other programs start from it
+    refused = shell.run("echo a\ntaskkill /im python.exe", "bash")
+    assert not refused.ok and "taskkill" in refused.text
+    assert "shell=bash" in shell.run("lsx").text  # the hint names it
+    started = shell.start("ticker", "while true; do echo tick; sleep 1; done", "bash")
+    assert started.ok and "tick" in started.text, started.text
+    assert shell.stop("ticker").ok
+    tools = agent_tools(shell, lambda items: None)
+    assert "bash" in tools["run_command"][0].parameters["properties"]["shell"]["enum"]
+    monkeypatch.setattr(platform_broker, "unix_shell", lambda workspace: None)  # a computer without it
+    assert "no Unix shell" in shell.run("ls", "bash").text
+    assert "shell=powershell" in shell.run("lsx").text
+    assert agent_tools(shell, lambda items: None)["run_command"][0].parameters["properties"]["shell"]["enum"] == [
+        "cmd",
+        "powershell",
+    ]
+    shell.close()
 
 
 PATCH = """*** Begin Patch

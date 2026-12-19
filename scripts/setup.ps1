@@ -42,6 +42,9 @@ Step 'Document reader'
 # Everything else works without it, so a failure here does not stop the setup.
 try { & "$PSScriptRoot\docling.ps1" } catch { Write-Warning "$_ Attachments cannot be read until scripts\docling.ps1 succeeds." }
 
+Step 'Unix shell for agents'
+try { & "$PSScriptRoot\busybox.ps1" } catch { Write-Warning "$_ Agents have cmd and PowerShell only until scripts\busybox.ps1 succeeds." }
+
 Step 'Frontend'
 $env:NEXT_TELEMETRY_DISABLED = '1'
 $port = 8400

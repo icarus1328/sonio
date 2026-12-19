@@ -2,6 +2,17 @@
 
 What was done, how it was tested, what failed, what is next. Newest session first.
 
+## 19 December 2026, last: a Unix shell for agents
+
+You said: download busybox.
+
+- Downloaded `busybox-w64u-FRP-6354-g5f09fb446.exe` (683,520 bytes) from frippery.org, the site of its author, into `tools/busybox/busybox.exe`. Its SHA-256 matches the list on the site. `tools/` is not in Git, so the program is not committed. `scripts/busybox.ps1` gets the same file again on another computer and refuses any file with another SHA-256; `scripts/setup.ps1` calls it.
+- It starts inside the sandbox, where the shell of Git for Windows cannot.
+- Agents can now give `shell=bash` to `run_command` and `start_process`. ls, cat, grep, sed, awk, find, `;`, `$?`, `/dev/null` and here-documents work there. The folder and the variables carry over between cmd, PowerShell and this shell. The choice is only named to the model where the program is installed; elsewhere the hints still point to PowerShell.
+- It is busybox's shell (ash), not GNU bash: arrays and a few other forms of bash do not exist there. The tool description says that it is a small Unix shell.
+- Test: `test_a_unix_shell_runs_in_the_sandbox` (listing, pipe, exit code, a here-document with an empty line, variables across shells, `exit 7`, starting python from it, a refused command, a program that keeps running, and a computer without busybox). It is skipped where busybox is missing.
+- Not done: no real run of an agent with it yet, so whether gpt-oss:20b chooses it is not known.
+
 ## 19 December 2026, later: Phase 1, fourth session
 
 Your decisions at the start: gpt-oss:20b is the default for all agents, qwen3-vl:8b for anything that needs images, qwen3.8:27b is no default. Everything in this session ran on local models.

@@ -28,6 +28,7 @@ class Settings(BaseSettings):
     worktrees_dir: Path = REPO_ROOT / "worktrees"  # where agents work that work at the same time
 
     programs_dir: Path = REPO_ROOT / "tools" / "programs"  # copies of programs that a container could not open
+    busybox: Path = REPO_ROOT / "tools" / "busybox" / "busybox.exe"  # a Unix shell for agents, see scripts/busybox.ps1
 
     docling_dir: Path = REPO_ROOT / "tools" / "docling"  # its own Python environment, see scripts/docling.ps1
     uploads_dir: Path = REPO_ROOT / "uploads"
