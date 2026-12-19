@@ -1,25 +1,19 @@
 "use client";
 
 import { agentName } from "@/lib/agents";
-import { criticalPath } from "@/lib/format";
 import type { Decision, Task, WorkflowDetail } from "@/lib/types";
 import { Empty, Section, Status } from "../ui";
 
-function taskFacts(task: Task, all: Task[], critical: boolean): string {
-  const needs = all.filter((t) => task.depends_on.includes(t.id)).map((t) => t.number).sort((a, b) => a - b);
+function taskFacts(task: Task): string {
   return [
     agentName(task.role),
-    needs.length > 0 && `after ${needs.join(", ")}`,
-    critical && "on the critical path",
     task.attempts > 0 && `${task.attempts} ${task.attempts === 1 ? "repair" : "repairs"}`,
   ]
     .filter(Boolean)
     .join(", ");
 }
 
-interface RowProps { task: Task; workflow: WorkflowDetail; critical: boolean; onDone: () => void }
-
-function TaskRow({ task, workflow, critical, onDone }: RowProps) {
+function TaskRow({ task, workflow }: { task: Task; workflow: WorkflowDetail }) {
   const evidence = workflow.evidence.filter((e) => e.task_id === task.id).at(-1);
   return (
     <li>
@@ -31,7 +25,7 @@ function TaskRow({ task, workflow, critical, onDone }: RowProps) {
             </span>
             <Status value={task.state} />
           </span>
-          <span className="muted small sub">{taskFacts(task, workflow.tasks, critical)}</span>
+          <span className="muted small sub">{taskFacts(task)}</span>
         </summary>
         <div className="stack body">
           <p className="prose">{task.description}</p>
@@ -90,24 +84,15 @@ function Requirements({ workflow }: { workflow: WorkflowDetail }) {
 }
 
 export function Plan({ workflow, decisions, onDone }: { workflow: WorkflowDetail; decisions: Decision[]; onDone: () => void }) {
-  const critical = criticalPath(workflow.tasks);
   return (
     <div className="halves">
       <Section title="Tasks">
-        {workflow.tasks.length === 0 && <Empty>The plan has not been made yet.</Empty>}
-        {workflow.milestones.map((m) => {
-          const tasks = workflow.tasks.filter((t) => t.milestone_id === m.id);
-          return tasks.length === 0 ? null : (
-            <div key={m.id} className="stack">
-              <h3>{m.title}</h3>
-              <ul className="list">
-                {tasks.map((t) => (
-                  <TaskRow key={t.id} task={t} workflow={workflow} critical={critical.has(t.id)} onDone={onDone} />
-                ))}
-              </ul>
-            </div>
-          );
-        })}
+        {workflow.tasks.length === 0 && <Empty>The lead has handed out no tasks. It did the work itself.</Empty>}
+        <ul className="list">
+          {workflow.tasks.map((t) => (
+            <TaskRow key={t.id} task={t} workflow={workflow} />
+          ))}
+        </ul>
       </Section>
       <div className="stack wide">
         <Section title="Requirements">

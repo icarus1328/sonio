@@ -66,15 +66,3 @@ export function phaseIndex(workflow: Pick<WorkflowSummary, "stage" | "status">):
   if (workflow.status === "COMPLETED") return PHASES.length;
   return PHASES.findIndex((p) => p.stages.includes(workflow.stage));
 }
-
-/** Tasks on the longest dependency chain: the ones that determine the earliest possible finish. */
-export function criticalPath(tasks: Task[]): Set<string> {
-  const best = new Map<string, string[]>();
-  for (const task of [...tasks].sort((a, b) => a.number - b.number)) {
-    const longest = task.depends_on
-      .map((id) => best.get(id) ?? [])
-      .reduce<string[]>((a, b) => (b.length > a.length ? b : a), []);
-    best.set(task.id, [...longest, task.id]);
-  }
-  return new Set([...best.values()].reduce<string[]>((a, b) => (b.length > a.length ? b : a), []));
-}

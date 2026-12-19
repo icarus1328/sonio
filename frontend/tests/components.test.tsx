@@ -17,7 +17,7 @@ import { splitDiff } from "@/components/workspace/Code";
 import { Timeline } from "@/components/workspace/Timeline";
 import { Agents } from "@/components/workspace/Execution";
 import { ApprovalCard, Criteria, Phases } from "@/components/workspace/Overview";
-import { criticalPath, duration, phaseIndex, tone, unwrap, words } from "@/lib/format";
+import { duration, phaseIndex, tone, unwrap, words } from "@/lib/format";
 import type { AgentDefinition, RequirementMessage, Task, WorkflowDetail } from "@/lib/types";
 
 const push = vi.fn();
@@ -127,12 +127,6 @@ test("phases follow the recorded stage", () => {
   render(<Phases workflow={workflow({})} />);
   expect(screen.getByText("Build")).toHaveAttribute("aria-current", "step");
   expect(screen.getByText("The lead and its agents are at work")).toBeInTheDocument();
-});
-
-test("critical path is the longest dependency chain", () => {
-  const task = (id: string, number: number, depends_on: string[]) => ({ id, number, depends_on }) as Task;
-  const path = criticalPath([task("a", 1, []), task("b", 2, ["a"]), task("c", 3, []), task("d", 4, ["b", "c"])]);
-  expect([...path]).toEqual(["a", "b", "d"]);
 });
 
 test("criteria show their evidence", () => {

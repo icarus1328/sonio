@@ -60,12 +60,10 @@ export interface Criterion {
   cited?: { tool: string; input: string; output: string; ok: boolean }[];
 }
 export interface Task {
-  id: string; milestone_id: string | null; number: number; kind: string; title: string; description: string;
+  id: string; number: number; kind: string; title: string; description: string;
   role: string; owned_paths: string[]; state: string; attempts: number; last_error: string | null;
-  evidence_id: string | null; depends_on: string[]; crew: CrewMember[];
-  race: { name: string; passed: number; total: number; result: string | null; won?: boolean }[] | null;
+  evidence_id: string | null;
 }
-export interface CrewMember { agent: string; model_id: string | null }
 export interface Instruction { id: string; task_id: string | null; text: string; done: boolean | null; outcome: string | null }
 export interface Lesson {
   id: string; problem: string; cause: string; remedy: string; files: string[]; solved: boolean; times: number; created_at: string;
@@ -89,15 +87,8 @@ export interface Check { name: string; status: string; detail: string }
 export interface Evidence {
   id: string; task_id: string | null; passed: boolean; summary: string; checks: Check[]; commit_sha: string | null;
 }
-export interface Finding {
-  id: string; source: string; severity: string; path: string | null; line: number | null; message: string;
-  status: string; resolution: string | null;
-}
 export interface Approval {
   id: string; kind: string; title: string; details: { packages?: string[] }; status: string;
-}
-export interface TestRun {
-  id: string; scope: string; total: number; passed: number; failed: number; skipped: number; created_at: string;
 }
 export interface Spent {
   usd: number; minutes: number; tokens: number; input_tokens: number; cached_tokens: number;
@@ -110,19 +101,12 @@ export interface WorkflowDetail extends WorkflowSummary {
   picture: boolean; // whether there is one of the pages
   instructions: Instruction[];
   toolchain: string | null;
-  trial: {
-    kind?: string; program: string; error: string | null;
-    scenarios: { demand: string; status: string; protocol: string | null; reason: string | null }[];
-  } | null;
   requirements: Requirement[];
   criteria: Criterion[];
-  milestones: { id: string; number: number; title: string }[];
   tasks: Task[];
   agent_runs: AgentRun[];
   commands: Command[];
-  test_runs: TestRun[];
   evidence: Evidence[];
-  findings: Finding[];
   approvals: Approval[];
   deliverable: { verdict: Verdict; path: string } | null;
 }

@@ -52,8 +52,6 @@ def without_comments(text: str, *, strings: bool = True) -> str:
     return "".join(out)
 
 
-
-
 def is_program(text: str) -> bool:
     """Whether a file reads the command line and is not a server."""
     code = without_comments(text)

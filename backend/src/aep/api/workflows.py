@@ -17,16 +17,11 @@ from aep.database.models import (
     CommandRun,
     Deliverable,
     Evidence,
-    Finding,
     Instruction,
-    Milestone,
     ModelCall,
     Requirement,
     Task,
-    TaskDependency,
     TaskTransition,
-    TestResult,
-    TestRun,
     ToolCall,
     Workflow,
 )
@@ -80,14 +75,11 @@ def get_workflow(workflow_id: str, c: ContainerDep) -> dict[str, Any]:
     sections: list[tuple[str, Any, Any]] = [
         ("requirements", Requirement, Requirement.number),
         ("criteria", AcceptanceCriterion, AcceptanceCriterion.number),
-        ("milestones", Milestone, Milestone.number),
         ("tasks", Task, Task.number),
         ("agent_runs", AgentRun, AgentRun.created_at),
         ("commands", CommandRun, CommandRun.created_at),
-        ("test_runs", TestRun, TestRun.created_at),
         ("evidence", Evidence, Evidence.created_at),
         ("changes", ChangeSet, ChangeSet.created_at),
-        ("findings", Finding, Finding.created_at),
         ("approvals", Approval, Approval.created_at),
         ("instructions", Instruction, Instruction.created_at),
     ]
@@ -95,12 +87,6 @@ def get_workflow(workflow_id: str, c: ContainerDep) -> dict[str, Any]:
         for name, model, order in sections:
             query = select(model).where(model.workflow_id == workflow_id).order_by(order)
             result[name] = [as_dict(r, "transcript_path", "log_path", "conversation") for r in s.scalars(query)]
-        links = select(TaskDependency).where(TaskDependency.task_id.in_([t["id"] for t in result["tasks"]]))
-        depends: dict[str, list[str]] = {}
-        for link in s.scalars(links):
-            depends.setdefault(link.task_id, []).append(link.depends_on_id)
-        for task in result["tasks"]:
-            task["depends_on"] = depends.get(task["id"], [])
         titles = {(d.role, d.version): d.title for d in s.scalars(select(AgentDefinition))}
         for run in result["agent_runs"]:
             run["title"] = titles.get((run["role"], run["definition_version"]))
@@ -242,11 +228,6 @@ def task_history(task_id: str, c: ContainerDep) -> list[dict[str, Any]]:
 @router.get("/agent-runs/{run_id}/tool-calls")
 def tool_calls(run_id: str, c: ContainerDep) -> list[dict[str, Any]]:
     return _children(c, ToolCall, ToolCall.agent_run_id, run_id, ToolCall.sequence)
-
-
-@router.get("/test-runs/{run_id}/results")
-def test_results(run_id: str, c: ContainerDep) -> list[dict[str, Any]]:
-    return _children(c, TestResult, TestResult.test_run_id, run_id, TestResult.name)
 
 
 @router.get("/commands/{command_id}/output")

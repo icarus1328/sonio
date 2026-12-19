@@ -33,3 +33,5 @@ playwright-report/
 /frontend/.next-e2e/
 # Settings of editors and assistants
 /.claude/
+# Backups of removed database tables: they hold output and paths of earlier projects
+/docs/history/db-backup-*/

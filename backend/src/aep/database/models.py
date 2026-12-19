@@ -93,7 +93,6 @@ class Workflow(_Id, Base):
     error: Mapped[str | None]
     architecture: Mapped[dict[str, Any] | None]
     pull_request: Mapped[str | None]  # its address on GitHub
-    trial: Mapped[dict[str, Any] | None]  # how the finished program was tried out, see orchestration/trial.py
     started_at: Mapped[datetime | None]
     finished_at: Mapped[datetime | None]
     __table_args__ = (
@@ -170,27 +169,15 @@ class ArchitectureDecision(_Id, Base):
     )
 
 
-class Milestone(_Id, Base):
-    __tablename__ = "milestones"
-    workflow_id: Mapped[str] = _fk("workflows.id")
-    number: Mapped[int]
-    title: Mapped[str]
-    __table_args__ = (UniqueConstraint("workflow_id", "number"),)
-
-
 class Task(_Id, Base):
     __tablename__ = "tasks"
     workflow_id: Mapped[str] = _fk("workflows.id")
-    milestone_id: Mapped[str | None] = _fk("milestones.id")
     number: Mapped[int]
     kind: Mapped[str]
     title: Mapped[str]
     description: Mapped[str]
     role: Mapped[str]
     owned_paths: Mapped[list[Any]] = mapped_column(default=list)
-    # Who does it, as {"agent", "model_id"}. Several compete. Empty means whoever has the role.
-    crew: Mapped[list[Any]] = mapped_column(default=list, server_default=text("'[]'::jsonb"))
-    race: Mapped[list[Any] | None]  # how those who competed did, in the order of the crew
     batch: Mapped[str | None]  # which call of the lead handed it out
     state: Mapped[str] = mapped_column(default=TaskState.CREATED)
     attempts: Mapped[int] = mapped_column(default=0)
@@ -205,13 +192,6 @@ class Task(_Id, Base):
         CheckConstraint(_in("kind", ["implementation", "acceptance_tests"]), name="kind"),
         CheckConstraint("state <> 'COMPLETED' OR evidence_id IS NOT NULL", name="completed_needs_evidence"),
     )
-
-
-class TaskDependency(Base):
-    __tablename__ = "task_dependencies"
-    task_id: Mapped[str] = mapped_column(ForeignKey("tasks.id", ondelete="CASCADE"), primary_key=True)
-    depends_on_id: Mapped[str] = mapped_column(ForeignKey("tasks.id", ondelete="CASCADE"), primary_key=True)
-    __table_args__ = (CheckConstraint("task_id <> depends_on_id", name="not_self"),)
 
 
 class TaskTransition(Base):
@@ -327,31 +307,6 @@ class CommandRun(_Id, Base):
     __table_args__ = (CheckConstraint(_in("decision", ["allowed", "denied"]), name="decision"),)
 
 
-class TestRun(_Id, Base):
-    __tablename__ = "test_runs"
-    __test__ = False
-    workflow_id: Mapped[str] = _fk("workflows.id")
-    task_id: Mapped[str | None] = _fk("tasks.id")
-    command_run_id: Mapped[str] = _fk("command_runs.id")
-    scope: Mapped[str]
-    commit_sha: Mapped[str | None]
-    total: Mapped[int]
-    passed: Mapped[int]
-    failed: Mapped[int]
-    skipped: Mapped[int]
-
-
-class TestResult(_Id, Base):
-    __tablename__ = "test_results"
-    __test__ = False
-    test_run_id: Mapped[str] = _fk("test_runs.id")
-    name: Mapped[str]
-    outcome: Mapped[str]
-    duration_s: Mapped[float] = mapped_column(Float, default=0.0)
-    message: Mapped[str | None]
-    __table_args__ = (CheckConstraint(_in("outcome", ["passed", "failed", "error", "skipped"]), name="outcome"),)
-
-
 class ChangeSet(_Id, Base):
     __tablename__ = "change_sets"
     workflow_id: Mapped[str] = _fk("workflows.id")
@@ -360,23 +315,6 @@ class ChangeSet(_Id, Base):
     message: Mapped[str]
     files: Mapped[list[Any]] = mapped_column(default=list)
     verified: Mapped[bool]
-
-
-class Finding(_Id, Base):
-    __tablename__ = "findings"
-    workflow_id: Mapped[str] = _fk("workflows.id")
-    source: Mapped[str]
-    severity: Mapped[str]
-    category: Mapped[str]
-    path: Mapped[str | None]
-    line: Mapped[int | None]
-    message: Mapped[str]
-    status: Mapped[str] = mapped_column(default="open")
-    resolution: Mapped[str | None]  # why it was closed
-    __table_args__ = (
-        CheckConstraint(_in("severity", ["info", "low", "medium", "high", "critical"]), name="severity"),
-        CheckConstraint(_in("status", ["open", "resolved", "dismissed"]), name="status"),
-    )
 
 
 class Approval(_Id, Base):
@@ -404,21 +342,6 @@ class Instruction(_Id, Base):
     text: Mapped[str]
     done: Mapped[bool | None]  # None until it is known
     outcome: Mapped[str | None]
-
-
-class Lesson(_Id, Base):
-    """What went wrong in a project, and what helped. Never shown to agents of another project."""
-
-    __tablename__ = "lessons"
-    project_id: Mapped[str] = _fk("projects.id")
-    workflow_id: Mapped[str] = _fk("workflows.id")
-    task_id: Mapped[str | None] = _fk("tasks.id")
-    problem: Mapped[str]
-    cause: Mapped[str] = mapped_column(default="")
-    remedy: Mapped[str]
-    files: Mapped[list[Any]] = mapped_column(default=list)
-    solved: Mapped[bool | None]  # None until it is known
-    times: Mapped[int] = mapped_column(default=1)
 
 
 class Deliverable(_Id, Base):

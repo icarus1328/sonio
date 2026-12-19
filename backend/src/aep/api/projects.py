@@ -6,8 +6,8 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import distinct_on
 
 from aep.api.common import ContainerDep, as_dict
-from aep.database.models import AcceptanceCriterion, ArchitectureDecision, Lesson, Stage, Workflow
-from aep.domain.errors import InvalidInputError, NotFoundError
+from aep.database.models import AcceptanceCriterion, ArchitectureDecision, Stage, Workflow
+from aep.domain.errors import InvalidInputError
 from aep.git_integration.repository import GitRepository
 
 router = APIRouter(prefix="/projects", tags=["projects"])
@@ -142,25 +142,6 @@ def update_settings(project_id: str, body: ProjectSettings, c: ContainerDep) -> 
                     "Choose another model for it first."
                 )
     return as_dict(c.projects.update_settings(project_id, changes))
-
-
-@router.get("/{project_id}/lessons")
-def lessons(project_id: str, c: ContainerDep) -> list[dict[str, Any]]:
-    """What went wrong in this project and what helped. Only its own agents are told."""
-    with c.db.session() as s:
-        known = (Lesson.project_id == project_id) & Lesson.solved.is_not(None)
-        return [
-            as_dict(x) for x in s.scalars(select(Lesson).where(known).order_by(Lesson.created_at.desc()).limit(200))
-        ]
-
-
-@router.delete("/{project_id}/lessons/{lesson_id}", status_code=204)
-def forget_lesson(project_id: str, lesson_id: str, c: ContainerDep) -> None:
-    with c.db.session() as s:
-        lesson = s.get(Lesson, lesson_id)
-        if lesson is None or lesson.project_id != project_id:
-            raise NotFoundError("This lesson does not exist.")
-        s.delete(lesson)
 
 
 @router.get("/{project_id}/files")

@@ -33,28 +33,6 @@ export function Changes({ workflow, version }: { workflow: WorkflowDetail; versi
   return (
     <div className="stack wide">
       <ErrorNote>{error}</ErrorNote>
-      {workflow.findings.length > 0 && (
-        <Section title="Review findings">
-          <ul className="list">
-            {workflow.findings.map((f) => (
-              <li key={f.id}>
-                <div className="row spread">
-                  <span className="row">
-                    <Status value={f.severity} />
-                    <code>
-                      {f.path}
-                      {f.line ? `:${f.line}` : ""}
-                    </code>
-                  </span>
-                  <span className="muted small">{`${f.source.replaceAll("_", " ")}, ${f.status}`}</span>
-                </div>
-                <p className="prose">{f.message}</p>
-                {f.resolution && <p className="muted small prose">{`${words(f.status)}: ${f.resolution}`}</p>}
-              </li>
-            ))}
-          </ul>
-        </Section>
-      )}
       <Section title="Changed files" aside={workflow.branch && <code className="muted">{workflow.branch}</code>}>
         {data?.files.length === 0 && (
           <Empty>Nothing has been committed yet. Work is committed after each verified task.</Empty>

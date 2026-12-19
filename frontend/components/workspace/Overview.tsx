@@ -134,7 +134,6 @@ export function Criteria({ workflow }: { workflow: WorkflowDetail }) {
 
 export function Overview({ workflow, events, connected }: { workflow: WorkflowDetail; events: PlatformEvent[]; connected: boolean }) {
   const verified = workflow.criteria.filter((c) => c.status === "VERIFIED").length;
-  const serious = workflow.findings.filter((f) => f.status === "open" && ["high", "critical"].includes(f.severity));
   const final = workflow.evidence.filter((e) => e.task_id === null).at(-1);
   return (
     <div className="split">
@@ -148,44 +147,6 @@ export function Overview({ workflow, events, connected }: { workflow: WorkflowDe
         >
           <Criteria workflow={workflow} />
         </Section>
-        {workflow.trial && (
-          <Section title="Trial run" aside={<code className="muted">{workflow.trial.kind === "web" ? "in a browser" : workflow.trial.program.includes(" ") ? workflow.trial.program : `python -m ${workflow.trial.program}`}</code>}>
-            <ErrorNote>{workflow.trial.error}</ErrorNote>
-            <ul className="list">
-              {workflow.trial.scenarios.map((s, i) => (
-                <li key={i}>
-                  <div className="row spread">
-                    <span className="wrap">{s.demand}</span>
-                    <Status value={s.status} label={s.status === "dismissed" ? "Not counted" : undefined} />
-                  </div>
-                  {s.reason && <p className="muted small">{s.reason}</p>}
-                  {s.protocol && (
-                    <details className="small">
-                      <summary>What happened</summary>
-                      <pre className="output">{s.protocol}</pre>
-                    </details>
-                  )}
-                </li>
-              ))}
-            </ul>
-            {workflow.picture && (
-              // The address changes with the check, or the browser would keep showing the old picture.
-              <img className="page-picture" src={`${API}/workflows/${workflow.id}/picture?at=${workflow.agent_runs.length}`} alt="The page after the last check" />
-            )}
-          </Section>
-        )}
-        {serious.length > 0 && (
-          <Section title="Open serious findings">
-            <ul className="list">
-              {serious.map((f) => (
-                <li key={f.id}>
-                  <Status value={f.severity} /> <code>{f.path}</code>
-                  <div className="prose">{f.message}</div>
-                </li>
-              ))}
-            </ul>
-          </Section>
-        )}
         {final && (
           <Section title="Final verification">
             <ul className="list">

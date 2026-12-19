@@ -23,7 +23,6 @@ from aep.database.models import (
     ModelConfiguration,
     Stage,
     Task,
-    TestRun,
     Workflow,
 )
 from aep.domain.errors import ConflictError, ProviderUnavailableError
@@ -142,7 +141,7 @@ def test_a_lead_does_small_work_alone_and_the_verify_agent_decides(make, provide
     (cited,) = criteria[0].cited
     assert (cited["tool"], cited["input"], cited["ok"]) == ("run_command", "add.bat 2 3", True)
     assert cited["output"].strip().startswith("5")
-    assert rows(c, TestRun, wf.id) == [] and rows(c, Task, wf.id) == []  # the platform tested and planned nothing
+    assert rows(c, Task, wf.id) == []  # the platform planned nothing
     seen = [m.content for r in provider.requests for m in r.messages if m.role == "tool"]
     assert any(text.strip().startswith("5") or "\n5" in text for text in seen)  # the command really ran
     repo = GitRepository(c.projects.workspace(project))
