@@ -71,9 +71,27 @@ def _evidence(c: dict[str, Any]) -> str:
     shown = "".join(
         f"<p><code>{escape(str(call['input']))}</code></p>"
         f"<pre>{escape(str(call['output']).strip() or '(no output)')}</pre>"
+        + "".join(
+            f'<p><strong class="open">The tool reported a problem in this call:</strong> {escape(p)}</p>'
+            for p in call.get("problems") or []
+        )
         for call in cited
     )
     return said + shown
+
+
+def _unnamed(data: dict[str, Any]) -> str:
+    """What tools reported to the verify agent in calls that it did not give as evidence. Shown, never judged."""
+    found = data.get("tool_problems") or []
+    if not found:
+        return ""
+    items = "".join(f"<li><code>{escape(p['input'])}</code>: {escape(p['problem'])}</li>" for p in found)
+    return (
+        "<h2>Problems that tools reported and no judgement names</h2>"
+        '<p class="quiet">A tool said this to the verify agent during its check, in a call that it did not give as '
+        "evidence. The judgements above are the verify agent's.</p>"
+        f"<ul>{items}</ul>"
+    )
 
 
 def _criteria(criteria: list[dict[str, Any]]) -> str:
@@ -106,6 +124,7 @@ def render_proof(data: dict[str, Any], picture: bytes | None = None) -> str:
             parts.append(f"<h3>{escape(r['title'])}</h3><p class=quiet>{escape(r['description'])}</p>{_criteria(mine)}")
     if rest := [c for c in criteria if c["number"] not in shown]:
         parts.append(_criteria(rest))
+    parts.append(_unnamed(data))
     if said := data.get("said"):
         rows = [
             [escape(i["text"]), escape(i["outcome"] or ""), _result("passed" if i["done"] else "failed")] for i in said

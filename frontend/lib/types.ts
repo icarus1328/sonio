@@ -57,7 +57,7 @@ export interface ProjectDetail extends Project {
 export interface Requirement { id: string; number: number; kind: string; title: string; description: string }
 export interface Criterion {
   id: string; requirement_id: string; number: number; statement: string; status: Verdict; evidence: string | null;
-  cited?: { tool: string; input: string; output: string; ok: boolean }[];
+  cited?: { tool: string; input: string; output: string; ok: boolean; problems?: string[] }[];
 }
 export interface Task {
   id: string; number: number; kind: string; title: string; description: string;
@@ -108,7 +108,7 @@ export interface WorkflowDetail extends WorkflowSummary {
   commands: Command[];
   evidence: Evidence[];
   approvals: Approval[];
-  deliverable: { verdict: Verdict; path: string } | null;
+  deliverable: { verdict: Verdict; path: string; report?: { tool_problems?: { tool: string; input: string; problem: string }[] } } | null;
 }
 export interface PlatformEvent {
   id: number; at: string; type: string; message: string; level: string; project_id: string | null;

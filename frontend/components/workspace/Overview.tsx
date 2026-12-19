@@ -91,6 +91,7 @@ export function Activity({ events, connected }: { events: PlatformEvent[]; conne
 
 export function Criteria({ workflow }: { workflow: WorkflowDetail }) {
   if (workflow.criteria.length === 0) return <Empty>Acceptance criteria appear once the request has been analysed.</Empty>;
+  const unnamed = workflow.deliverable?.report?.tool_problems;
   return (
     <div className="table-wrap">
       <table>
@@ -109,6 +110,9 @@ export function Criteria({ workflow }: { workflow: WorkflowDetail }) {
                 {c.statement}
                 {c.evidence && <div className="muted small wrap">{c.evidence}</div>}
                 {c.evidence && !c.cited?.length && <div className="small"><strong>No evidence</strong></div>}
+                {c.cited?.flatMap((call) => call.problems ?? []).map((p, n) => (
+                  <div key={n} className="small wrap"><strong>A tool reported:</strong> {p}</div>
+                ))}
                 {!!c.cited?.length && (
                   <details className="small">
                     <summary>{`Evidence: ${c.cited.length} recorded ${c.cited.length === 1 ? "call" : "calls"}`}</summary>
@@ -128,6 +132,16 @@ export function Criteria({ workflow }: { workflow: WorkflowDetail }) {
           ))}
         </tbody>
       </table>
+      {!!unnamed?.length && (
+        <div className="small">
+          <strong>Problems that tools reported and no judgement names</strong>
+          <ul>
+            {unnamed.map((p, n) => (
+              <li key={n} className="wrap"><code>{p.input}</code>: {p.problem}</li>
+            ))}
+          </ul>
+        </div>
+      )}
     </div>
   );
 }

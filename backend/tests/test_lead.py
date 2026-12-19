@@ -49,7 +49,9 @@ def write(path, content):
 
 def confirms(words):
     """A verify agent that records its judgement of the one criterion there is, and then reports."""
-    return call("judge", criterion=1, confirmed=True, evidence=words, calls=[]), says(words)
+    return call(
+        "judge", criterion=1, expected="what the criterion says", observed=words, verdict="confirmed", calls=[]
+    ), says(words)
 
 
 @pytest.fixture
@@ -122,10 +124,26 @@ def test_a_lead_does_small_work_alone_and_the_verify_agent_decides(make, provide
     provider.script(
         VERIFIER,
         call("run_command", command="add.bat 2 3"),
-        call("judge", criterion=7, confirmed=True, evidence="x", calls=[]),  # refused: there is no such criterion
+        call(
+            "judge", criterion=7, expected="what the criterion says", observed="x", verdict="confirmed", calls=[]
+        ),  # refused: there is no such criterion
         # Recorded, and it is told that the report will show no evidence: it never ran this.
-        call("judge", criterion=1, confirmed=True, evidence="add.bat 2 3 printed 5", calls=["python test_add.py"]),
-        call("judge", criterion=1, confirmed=True, evidence="add.bat 2 3 printed 5", calls=["add.bat 2 3"]),
+        call(
+            "judge",
+            criterion=1,
+            expected="what the criterion says",
+            observed="add.bat 2 3 printed 5",
+            verdict="confirmed",
+            calls=["python test_add.py"],
+        ),
+        call(
+            "judge",
+            criterion=1,
+            expected="what the criterion says",
+            observed="add.bat 2 3 printed 5",
+            verdict="confirmed",
+            calls=["add.bat 2 3"],
+        ),
         says("Everything works."),  # its judgement is what it recorded, however it words its report
     )
     project = c.projects.create("Sums")  # no language: every technology is chosen by the agents
@@ -136,7 +154,7 @@ def test_a_lead_does_small_work_alone_and_the_verify_agent_decides(make, provide
     assert all(r.skills for r in rows(c, AgentRun, wf.id))  # the working methods are on unless they are turned off
     criteria = rows(c, AcceptanceCriterion, wf.id)
     assert [(x.statement, x.status) for x in criteria] == [("add 2 3 prints 5", "VERIFIED")]
-    assert criteria[0].evidence == "Verify agent: add.bat 2 3 printed 5"
+    assert criteria[0].evidence == "Verify agent: Expected: what the criterion says\nObserved: add.bat 2 3 printed 5"
     # The command that it named, with the output that was recorded when it ran, not with what it says came out.
     (cited,) = criteria[0].cited
     assert (cited["tool"], cited["input"], cited["ok"]) == ("run_command", "add.bat 2 3", True)

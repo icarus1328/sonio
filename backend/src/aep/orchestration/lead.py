@@ -119,13 +119,28 @@ _MERGE = ToolSpec(
 )
 _JUDGE = ToolSpec(
     "judge",
-    "Record your judgement of one acceptance criterion, when you have checked it. Call it once for every criterion.",
+    "Record your judgement of one acceptance criterion, when you have checked it. Call it once for every criterion. "
+    "Fill in `expected` and `observed` first and compare them; the verdict follows from that comparison alone.",
     {
         "type": "object",
         "properties": {
             "criterion": {"type": "integer", "description": "The number of the criterion"},
-            "confirmed": {"type": "boolean", "description": "true only if you saw it work in this session"},
-            "evidence": {"type": "string", "description": "What you ran and what came out"},
+            "expected": {
+                "type": "string",
+                "description": "From the criterion: what the user does, and what must be there afterwards and what "
+                "must not be there any more",
+            },
+            "observed": {
+                "type": "string",
+                "description": "What you really saw when you did it in this session: quote the answer of the tool, "
+                "word for word. Not what the code should do, and not what you conclude",
+            },
+            "verdict": {
+                "type": "string",
+                "enum": ["confirmed", "not_confirmed"],
+                "description": "confirmed only if `observed` shows everything in `expected`. If they differ, if a "
+                "tool reported a problem, or if you could not do the step: not_confirmed",
+            },
             "calls": {
                 "type": "array",
                 "items": {"type": "string"},
@@ -135,7 +150,7 @@ _JUDGE = ToolSpec(
                 "was recorded. Without them the report says 'no evidence' next to your judgement.",
             },
         },
-        "required": ["criterion", "confirmed", "evidence", "calls"],
+        "required": ["criterion", "expected", "observed", "verdict", "calls"],
     },
 )
 _CRITERIA = ToolSpec(
@@ -175,6 +190,39 @@ def _said(call: ToolCall) -> list[Any]:
     return ["browser " + " ".join(str(p) for p in parts if p not in (None, ""))]
 
 
+def reported_problems(result: str) -> list[str]:
+    """What a tool itself said was wrong, in its own words: for now, what the browser reports about a page.
+
+    These are facts from the record. They are shown beside the judgement of the verify agent and never change it.
+    """
+    found = []
+    lines = result.splitlines()
+    if lines and ("The page did that itself" in lines[0] or "the page changed the field" in lines[0]):
+        found.append(lines[0].strip())
+    if "What is wrong:" in lines:
+        found += [line[2:].strip() for line in lines[lines.index("What is wrong:") + 1 :] if line.startswith("- ")]
+    return list(dict.fromkeys(found))
+
+
+def unnamed_problems(db: Database, workflow_id: str, criteria: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """Problems that tools reported to the verify agent in its last check, in calls that no judgement names."""
+    named = {(call["tool"], call["input"]) for c in criteria for call in c.get("cited") or []}
+    with db.session() as s:
+        runs = select(AgentRun.id).where(AgentRun.workflow_id == workflow_id, AgentRun.role == VERIFIER)
+        last = s.scalar(runs.order_by(AgentRun.created_at.desc()).limit(1))
+        calls = list(s.scalars(select(ToolCall).where(ToolCall.agent_run_id == last).order_by(ToolCall.created_at)))
+    found: list[dict[str, str]] = []
+    for call in calls:
+        said = next((str(v)[:300] for v in _said(call) if isinstance(v, str) and v.strip()), call.tool)
+        if (call.tool, said) in named:
+            continue
+        for problem in reported_problems(call.result):
+            entry = {"tool": call.tool, "input": said, "problem": problem}
+            if entry not in found:
+                found.append(entry)
+    return found
+
+
 def cited_calls(db: Database, run_id: str, named: list[str]) -> tuple[list[dict[str, Any]], list[str], list[str]]:
     """The recorded tool calls of an agent that it names as evidence: what it gave the tool and what came back.
 
@@ -204,6 +252,8 @@ def cited_calls(db: Database, run_id: str, named: list[str]) -> tuple[list[dict[
             continue
         call, value = same[-1]  # the last time it ran this
         entry = {"tool": call.tool, "input": value[:300], "output": call.result[:1200], "ok": call.ok}
+        if problems := reported_problems(call.result):
+            entry["problems"] = problems
         if entry not in found:
             found.append(entry)
     return found, unknown, [f"{call.tool}: {value[:160]}" for call, value in given]
@@ -360,6 +410,7 @@ class LeadNodes:
             "said": [{"text": i.text, "done": bool(i.done), "outcome": i.outcome} for i in said],
             "trial": None,
             "trial_summary": None,
+            "tool_problems": [],
             "findings": [],
             "decisions": [],
             "files": ctx.repo.changed_files(ctx.workflow.base_commit or "HEAD"),
@@ -367,6 +418,7 @@ class LeadNodes:
             "language": ctx.toolchain.title_in(ctx.workspace),
             "main_engineer": False,
         }
+        data["tool_problems"] = unnamed_problems(self._s.db, wf, data["criteria"])
         path = f"docs/delivery/{wf[:8]}.md"
         target = ctx.workspace / path
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -762,13 +814,15 @@ class LeadNodes:
                 return ToolResult(
                     False, f"There is no criterion {given.get('criterion')}. They are: {sorted(numbers)}."
                 )
-            confirmed = given.get("confirmed")
-            if isinstance(confirmed, str):
-                confirmed = confirmed.strip().lower() == "true"
-            evidence = str(given.get("evidence") or "").strip()
-            if not evidence:
-                return ToolResult(False, "Say what you ran and what came out.")
-            judged[number] = (bool(confirmed), evidence[:1500])
+            expected, observed = (str(given.get(k) or "").strip() for k in ("expected", "observed"))
+            verdict = str(given.get("verdict") or "").strip().lower().replace(" ", "_")
+            if not expected or not observed or verdict not in ("confirmed", "not_confirmed"):
+                return ToolResult(
+                    False,
+                    "judge needs `expected` (from the criterion), `observed` (what you saw, quoted from the answer "
+                    "of the tool) and `verdict`: confirmed or not_confirmed.",
+                )
+            judged[number] = (verdict == "confirmed", f"Expected: {expected[:700]}\nObserved: {observed[:800]}")
             named = [str(c) for c in given.get("calls") or [] if str(c).strip()]
             cited[number], unknown, made = cited_calls(self._s.db, run[0], named)
             left = sorted(numbers - judged.keys())
@@ -795,9 +849,9 @@ class LeadNodes:
             )
         form = (
             f"Check every acceptance criterion against what really happens:\n{listed}\n\n"
-            "Record your judgement of each one with the tool judge, as soon as you have checked it: confirmed "
-            "only if you saw it work, and with what you ran and what came out. When all are judged, call finish "
-            "with a short summary."
+            "Record your judgement of each one with the tool judge, as soon as you have checked it: what the "
+            "criterion expects, what you observed, quoted from the answer of the tool, and the verdict that follows "
+            "from comparing the two. When all are judged, call finish with a short summary."
         )
         with self._s.agents.session(
             VERIFIER, Activity.VERIFY, "Verify the result", ctx.scope(), ctx.cancelled, self._model(ctx, VERIFIER)

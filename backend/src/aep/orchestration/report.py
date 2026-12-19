@@ -52,7 +52,18 @@ def render_report(data: dict[str, Any]) -> str:
         for call in cited:
             output = str(call["output"]).strip().replace("```", "~~~") or "(no output)"
             lines += ["", f"`{_cell(call['input'])}` ({call['tool']})", "", "```", output, "```"]
+            lines += [f"- **The tool reported a problem in this call:** {p}" for p in call.get("problems") or []]
         lines.append("")
+    if unnamed := data.get("tool_problems"):
+        lines += [
+            "### Problems that tools reported and no judgement names",
+            "",
+            "A tool said this to the verify agent during its check, in a call that it did not give as evidence. "
+            "Sonio only shows it; the judgements above are the verify agent's.",
+            "",
+            *(f"- `{_cell(p['input'])}` ({p['tool']}): {p['problem']}" for p in unnamed),
+            "",
+        ]
     lines += ["", "## Verification", "", f"Verified commit: `{data['verified_commit']}` on `{data['branch']}`", ""]
     lines += [f"- {c['name']}: {c['status']}. {c['detail'].splitlines()[0]}" for c in data["checks"] if c["detail"]]
     if tests := data["tests"]:
