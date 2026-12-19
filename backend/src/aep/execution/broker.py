@@ -716,44 +716,6 @@ class ExecutionBroker:
         )
         return result
 
-    def install(
-        self,
-        program: Program,
-        args: Sequence[str],
-        files: Mapping[str, bytes],
-        result: Path,
-        collect: Sequence[str] = (),
-        cancelled: Callable[[], bool] = lambda: False,
-    ) -> dict[str, bytes]:
-        """Run a package manager away from the project. Returns the files named in `collect`.
-
-        Of everything else, only the folder `result.name` is kept, in the place of `result`. The manager gets nothing
-        but `files`, because settings in a project could make it start programs.
-        """
-        new = result.with_name(f".{result.name}.new")
-        if new.exists():  # left by an interrupted installation
-            remove_tree(new)
-        done = self.run_tool(
-            program.path,
-            [*program.prefix, *args],
-            files=files,
-            collect=collect,
-            timeout_s=self._settings.install_timeout_s,
-            memory_mb=self._settings.command_memory_mb,
-            environment={k: os.environ[k] for k in _INSTALL_ENV if k in os.environ},
-            cancelled=cancelled,
-            take=(result.name, new),
-            network=True,
-        )
-        if not done.ok:
-            reason = "took too long" if done.outcome == "timed_out" else "failed"
-            raise InstallError(f"Installing packages {reason}:\n{done.output(3000).strip()}")
-        if result.exists():
-            remove_tree(result)
-        if new.exists():
-            new.rename(result)
-        return done.files
-
     def relay(
         self,
         copy: RunFolder,

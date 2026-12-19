@@ -16,8 +16,6 @@ from aep.database.models import (
     Project,
     Requirement,
     Stage,
-    TestResult,
-    TestRun,
     Workflow,
 )
 from aep.database.session import Database
@@ -115,12 +113,6 @@ class Services:
         listed = "\n".join(f"- {t}" for t in told)
         return f"\n\nThe developer said later, and this comes before everything above where they differ:\n{listed}"
 
-    def unsettled(self, workflow_id: str) -> list[Instruction]:
-        """What the developer said and nobody has looked after for certain."""
-        with self.db.session() as s:
-            query = select(Instruction).where(Instruction.workflow_id == workflow_id, Instruction.done.is_(None))
-            return list(s.scalars(query.order_by(Instruction.created_at)))
-
     @staticmethod
     def parts(ctx: RunContext) -> str:
         """How a project is organised whose code is not at the top."""
@@ -142,37 +134,6 @@ class Services:
             return ""
         lines += [f"- {o}/ uses other languages. The commands in sonio.json build and test it." for o in others]
         return "\n\nThe project consists of several parts:\n" + "\n".join(lines)
-
-    @staticmethod
-    def render_architecture(ctx: RunContext) -> str:
-        architecture: dict[str, Any] = ctx.workflow.architecture or {}
-        lines = [architecture.get("overview", "")]
-        for module in architecture.get("modules", []):
-            lines.append(f"\n{module['path']}: {module['purpose']}")
-            lines += [f"  {signature}" for signature in module["public_interface"]]
-            if module.get("uses"):
-                lines.append(f"  imports {', '.join(module['uses'])}")
-        for title, key in (("Data model", "data_model"), ("Contracts between the parts", "contracts")):
-            if architecture.get(key):
-                lines.append(f"\n{title}:\n{architecture[key]}")
-        return "\n".join(lines)
-
-    def extra_package(self, ctx: RunContext, package: str) -> str | None:
-        """Ask the developer for a package that an agent wants while it works. Returns why it is refused, if it is."""
-        kind = f"package {package}"
-        with self.db.session() as s:
-            found = s.scalar(select(Approval).where(Approval.workflow_id == ctx.workflow.id, Approval.kind == kind))
-            if found and found.status == "approved":
-                return None
-            if found and found.status == "rejected":
-                reason = f": {found.comment}" if found.comment else ""
-                return f"The developer does not want {package} to be installed{reason}. Do without it."
-            if found is None:
-                ids = {"project_id": ctx.project.id, "workflow_id": ctx.workflow.id}
-                title = f"Install package: {package}"
-                s.add(Approval(kind=kind, title=title, details={"packages": [package]}, **ids))
-                self.events.emit("approval.requested", title, ctx.scope(), level="warning", session=s, kind="package")
-        raise ApprovalRequired(f"Install package: {package}")
 
     def require_approval(self, ctx: RunContext, kind: str, title: str, details: dict[str, Any]) -> None:
         """Returns if approved; otherwise records the request and stops the workflow."""
@@ -239,15 +200,3 @@ def spent(db: Database, registry: Any, workflow_id: str) -> dict[str, Any]:
         "output_tokens": sum(u.completion for u in used),
         "unpriced": unknown,
     }
-
-
-def known_failures(services: Services, workflow_id: str) -> frozenset[str]:
-    """Tests that already failed before the workflow changed anything."""
-    with services.db.session() as s:
-        query = (
-            select(TestResult.name)
-            .join(TestRun)
-            .where(TestRun.workflow_id == workflow_id, TestRun.scope == "baseline")
-            .where(TestResult.outcome.in_(["failed", "error"]))
-        )
-        return frozenset(s.scalars(query))

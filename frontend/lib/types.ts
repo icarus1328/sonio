@@ -171,14 +171,7 @@ export interface CloudModel { ref: string; chosen: boolean; tools: boolean; max_
 export interface ModelList {
   models: Model[];
   assignments: { role: string; model_id: string; provisional: boolean; reason: string }[];
-  recommendation: { model_id: string; model_ref: string; score: number } | null;
   provider_errors: Record<string, string>;
-}
-export interface Evaluation {
-  id: string; model_id: string; suite_version: string; status: string; score: number | null;
-  tokens_per_second: number | null; mean_latency_ms: number | null; peak_gpu_mb: number | null;
-  peak_ram_mb: number | null; error: string | null; created_at: string;
-  cases: { id: string; category: string; name: string; passed: boolean; detail: string; duration_ms: number }[];
 }
 export interface RequirementDocument {
   reply: string; title: string; overview: string;

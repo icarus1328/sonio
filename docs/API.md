@@ -32,7 +32,7 @@ Errors have the form `{"error": {"code": "conflict", "message": "..."}}`. Invali
 | `GET /models`, `POST /models/refresh`, `PATCH /models/{id}` | Models and their settings. For a cloud model also its prices in US dollars for a million tokens: `price_input`, `price_output`, `price_cache_read`, `price_cache_write` (null: the list price in `list_price`). `edit_format` is `replace` or `patch`: whether agents on this model also get `apply_patch` (null: by the name of the model, shown in `edits_with`) |
 | `GET /workflows/{id}/live` | What every agent of this work is doing right now: the answer its model is writing, the tool call that runs, its todo list and its last calls. Empty when nobody is at work |
 | `GET /workflows/{id}/usage` | Every model call of a piece of work with its input, cached input and output tokens, and the cost so far |
-| `POST /models/{id}/check`, `/evaluate`, `/unload` | Try, benchmark, free memory |
+| `POST /models/{id}/check`, `/unload` | Try, free memory |
 | `PUT /models/roles/{role}` | `{model_id}`. The role `default` applies to all others; `null` removes a choice |
 | `GET /models/library`, `GET /models/library/{name}` | Open models on ollama.com with an estimate of what runs here; the versions of one. `?fresh=true` skips the stored copy |
 | `GET` and `POST /models/downloads`, `DELETE /models/downloads/{model}` | Progress; `{model}` starts one; cancel or dismiss |
@@ -40,7 +40,6 @@ Errors have the form `{"error": {"code": "conflict", "message": "..."}}`. Invali
 | `GET /models/cloud` | Cloud providers, without their keys |
 | `PUT /models/cloud/{provider}`, `DELETE` | `{key, url}`: check and store a key, answer with the models it offers; remove both |
 | `GET` and `PUT /models/cloud/{provider}/models` | What the provider offers; `{models: [...]}` chooses |
-| `GET /models/evaluations`, `POST /models/evaluations/cancel` | Benchmark results; stop |
 | `GET /requirements/chats`, `POST`, `DELETE /requirements/chats/{id}` | Conversations of Blueprint, the requirement generator |
 | `GET /requirements/chats/{id}/messages`, `POST` | Read; send a form with `text` and up to five `files`. The answer is written in the background |
 | `GET /requirements/messages/{id}`, `POST .../cancel` | One requirement; stop writing it. `POST .../retry` writes a failed or stopped one again |

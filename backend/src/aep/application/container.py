@@ -10,7 +10,6 @@ from aep.database.session import Database
 from aep.documents.reader import DocumentReader
 from aep.execution.broker import ExecutionBroker
 from aep.git_integration.github import GitHubConnection
-from aep.model_evaluation.runner import EvaluationRunner
 from aep.model_runtime.connections import CloudConnections
 from aep.model_runtime.gateway import ModelGateway
 from aep.model_runtime.keystore import KeyStore
@@ -75,7 +74,6 @@ class Container:
             max_parallel_agents=s.max_parallel_agents,
         )
         self.workflows = WorkflowRunner(s, self.db, self.events, make_services)
-        self.evaluations = EvaluationRunner(s, self.db, self.events, self.gateway, self.broker)
         reader = DocumentReader(s, self.broker)
         self.requirements = RequirementService(s, self.db, self.events, self.gateway, self.roles, reader)
 
@@ -85,7 +83,6 @@ class Container:
         self.cloud.restore()
         errors = self.models.refresh()
         self.workflows.start()
-        self.evaluations.recover()
         self.requirements.recover()
         return errors
 
@@ -94,7 +91,6 @@ class Container:
         self.github.cancel()
         self.store.stop()
         self.requirements.stop()
-        self.evaluations.stop()
         self.workflows.stop()
         self.broker.close()
         self.db.dispose()

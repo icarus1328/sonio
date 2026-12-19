@@ -3,9 +3,9 @@
 import re
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 
-from aep.database.models import AgentDefinition, ModelConfiguration, ModelEvaluation, RoleModel
+from aep.database.models import AgentDefinition, ModelConfiguration, RoleModel
 from aep.database.session import Database
 from aep.domain.errors import ConflictError, InvalidInputError, NotFoundError, ProviderError
 from aep.model_runtime.cloud import PRESETS
@@ -233,27 +233,6 @@ class ModelRegistry:
         ]
         return min(seeing, key=lambda x: x[:4])[-1] if seeing else None
 
-    def stronger(self, first: ModelConfiguration) -> list[ModelConfiguration]:
-        """Local models to go on with when this one fails: larger ones that run here, the smallest first."""
-        if first.provider in self.cloud:
-            return []
-        with self._db.session() as s:
-            done = select(ModelEvaluation).where(ModelEvaluation.status == "COMPLETED")
-            scores = {e.model_id: e.score or 0 for e in s.scalars(done.order_by(ModelEvaluation.created_at))}
-        least = scores.get(first.id, 0)
-        found: dict[int, ModelConfiguration] = {}
-        for model, fit in self.with_fit():
-            size = model.weights_bytes or 0
-            usable = model.installed and model.supports_tools and model.provider not in PRESETS
-            if not usable or model.provider in self.cloud or fit.placement == "too_large":
-                continue
-            if size <= (first.weights_bytes or 0) or scores.get(model.id, least) < least:
-                continue
-            # Derived copies of a model share its size; the shortest name is the original.
-            if size not in found or len(model.model_ref) < len(found[size].model_ref):
-                found[size] = model
-        return [found[size] for size in sorted(found)]
-
     def assign(self, role: str, model_id: str | None) -> None:
         with self._db.session() as s:
             if model_id is None:
@@ -323,32 +302,3 @@ class ModelRegistry:
             raise InvalidInputError(f"{key} must be between {low} and {high}.")
         if key == "context_length" and row.max_context and value > row.max_context:
             raise InvalidInputError(f"{row.model_ref} supports at most {row.max_context} tokens.")
-
-    def recommendation(self) -> dict[str, Any] | None:
-        """The installed local model with the best measured score; speed breaks ties.
-
-        Only one that runs on the graphics card alone, if there is any: a model that spills over into the main memory
-        is several times slower, whatever its score.
-        """
-        with self._db.session() as s:
-            latest = (
-                select(ModelEvaluation.model_id, func.max(ModelEvaluation.created_at).label("at"))
-                .where(ModelEvaluation.status == "COMPLETED")
-                .group_by(ModelEvaluation.model_id)
-                .subquery()
-            )
-            same = (latest.c.model_id == ModelEvaluation.model_id) & (latest.c.at == ModelEvaluation.created_at)
-            rows = s.execute(
-                select(ModelEvaluation, ModelConfiguration)
-                .join(latest, same)
-                .join(ModelConfiguration, ModelConfiguration.id == ModelEvaluation.model_id)
-                .where(ModelConfiguration.installed, ModelConfiguration.supports_tools)
-                .where(ModelConfiguration.provider.not_in(PRESETS))
-                .order_by(ModelEvaluation.score.desc(), ModelEvaluation.tokens_per_second.desc().nulls_last())
-            ).all()
-        if not rows:
-            return None
-        now = snapshot()
-        fits = [row for row in rows if self._fit(row[1], now).placement == "gpu"]
-        evaluation, model = (fits or rows)[0]
-        return {"model_id": model.id, "model_ref": model.model_ref, "score": evaluation.score}

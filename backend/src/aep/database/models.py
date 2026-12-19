@@ -475,32 +475,6 @@ class RoleModel(Base):
     reason: Mapped[str] = mapped_column(default="")
 
 
-class ModelEvaluation(_Id, Base):
-    __tablename__ = "model_evaluations"
-    model_id: Mapped[str] = _fk("model_configurations.id")
-    suite_version: Mapped[str]
-    status: Mapped[str] = mapped_column(default="RUNNING")
-    options: Mapped[dict[str, Any]] = mapped_column(default=dict)
-    score: Mapped[float | None] = mapped_column(Float)
-    tokens_per_second: Mapped[float | None] = mapped_column(Float)
-    mean_latency_ms: Mapped[float | None] = mapped_column(Float)
-    peak_gpu_mb: Mapped[int | None]
-    peak_ram_mb: Mapped[int | None]
-    error: Mapped[str | None]
-    finished_at: Mapped[datetime | None]
-
-
-class ModelEvaluationCase(_Id, Base):
-    __tablename__ = "model_evaluation_cases"
-    evaluation_id: Mapped[str] = _fk("model_evaluations.id")
-    category: Mapped[str]
-    name: Mapped[str]
-    passed: Mapped[bool]
-    detail: Mapped[str]
-    duration_ms: Mapped[int]
-    completion_tokens: Mapped[int] = mapped_column(default=0)
-
-
 class RequirementChat(_Id, Base):
     """A conversation in the Requirement Generator."""
 

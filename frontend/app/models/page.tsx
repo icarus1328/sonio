@@ -5,9 +5,9 @@ import { CloudModels } from "@/components/CloudModels";
 import { ModelLibrary } from "@/components/ModelLibrary";
 import { Empty, ErrorNote, Section, Status } from "@/components/ui";
 import { api } from "@/lib/api";
-import { day, duration, gb, words } from "@/lib/format";
+import { words } from "@/lib/format";
 import { useAction, useApi, useEvents } from "@/lib/hooks";
-import type { Evaluation, Model, ModelList } from "@/lib/types";
+import type { Model, ModelList } from "@/lib/types";
 
 const PLACEMENT: Record<string, { value: string; label: string }> = {
   gpu: { value: "passed", label: "Fits in GPU" },
@@ -116,7 +116,7 @@ function Settings({ model, onSaved }: { model: Model; onSaved: () => void }) {
         <input type="checkbox" checked={skills} onChange={(e) => setSkills(e.target.checked)} />
         <span>
           Give agents on this model the Superpowers working methods.{" "}
-          <span className="muted">Taskforce shows them. They add up to 500 tokens to the instructions. Benchmarks run without them.</span>
+          <span className="muted">Taskforce shows them. They add up to 500 tokens to the instructions.</span>
         </span>
       </label>
       {model.cloud && (
@@ -140,76 +140,26 @@ function Settings({ model, onSaved }: { model: Model; onSaved: () => void }) {
   );
 }
 
-function Result({ evaluation, name }: { evaluation: Evaluation; name: string }) {
-  const passed = evaluation.cases.filter((c) => c.passed).length;
-  return (
-    <li>
-      <details open={evaluation.status === "RUNNING"}>
-        <summary>
-          <strong>{name}</strong>{" "}
-          <span className="num">{evaluation.status === "RUNNING" ? `${evaluation.cases.length} cases done` : `${passed} of ${evaluation.cases.length} passed`}</span>{" "}
-          <Status value={evaluation.status} />
-          <span className="muted small num" style={{ display: "block" }}>
-            {day(evaluation.created_at)}, suite {evaluation.suite_version}
-            {evaluation.tokens_per_second !== null && `, ${evaluation.tokens_per_second.toFixed(1)} tokens per second`}
-            {evaluation.mean_latency_ms !== null && `, ${duration(Math.round(evaluation.mean_latency_ms))} per answer`}
-            {evaluation.peak_gpu_mb !== null && `, GPU memory in use up to ${gb(evaluation.peak_gpu_mb)}`}
-            {evaluation.peak_ram_mb !== null && `, system memory up to ${gb(evaluation.peak_ram_mb)}`}
-          </span>
-        </summary>
-        <ErrorNote>{evaluation.error}</ErrorNote>
-        <div className="table-wrap" style={{ marginTop: 12 }}>
-          <table>
-            <thead><tr><th>Ability</th><th>Case</th><th>Result</th><th className="right">Time</th><th>What happened</th></tr></thead>
-            <tbody>
-              {evaluation.cases.map((c) => (
-                <tr key={c.id}>
-                  <td>{words(c.category)}</td>
-                  <td>{words(c.name)}</td>
-                  <td><Status value={c.passed ? "passed" : "failed"} /></td>
-                  <td className="right num">{duration(c.duration_ms)}</td>
-                  <td className="small muted" style={{ overflowWrap: "anywhere" }}>{c.detail.trim().split("\n").at(-1)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </details>
-    </li>
-  );
-}
-
 export default function ModelLaboratory() {
   const { version } = useEvents();
   const { data, error, reload } = useApi<ModelList>("/models", version);
-  const evaluations = useApi<Evaluation[]>("/models/evaluations", version);
   const [editing, setEditing] = useState<string | null>(null);
-  const action = useAction(() => {
-    reload();
-    evaluations.reload();
-  });
+  const action = useAction(reload);
   const fallback = data?.assignments.find((a) => a.role === "default");
-  const running = evaluations.data?.some((e) => e.status === "RUNNING") ?? false;
   const names = new Map(data?.models.map((m) => [m.id, m.model_ref]));
-  const benchmark = (m: Model) => {
-    const price = `Benchmark ${m.model_ref}? It sends a series of tasks to ${m.cloud}, which may charge your account.`;
-    if (!m.cloud || window.confirm(price)) void action.run(() => api(`/models/${m.id}/evaluate`, "POST"));
-  };
   const remove = (m: Model) => {
     const next = m.id === fallback?.model_id ? " It is the default, so another installed model takes its place." : "";
     const space = m.weights_bytes ? ` This frees up to ${(m.weights_bytes / 1e9).toFixed(1)} GB.` : "";
     if (window.confirm(`Delete ${m.model_ref} from this computer?${space}${next} Other programs that use Ollama lose it too.`))
       void action.run(() => api(`/models/${m.id}`, "DELETE"));
   };
-  const latest = (id: string) => evaluations.data?.find((e) => e.model_id === id && e.score !== null);
   const edited = data?.models.find((m) => m.id === editing);
-  const better = data?.recommendation && data.recommendation.model_id !== fallback?.model_id ? data.recommendation : null;
   return (
     <div className="stack wide">
       <div className="row spread">
         <div className="stack">
           <h1>Neural Core</h1>
-          <p className="muted prose">Choose the models behind the agents by how they perform on this machine. Results come from executed code, not from another model&apos;s opinion.</p>
+          <p className="muted prose">Choose the models behind the agents. To compare models on real tasks, run the scripts in the evals folder.</p>
         </div>
         <div className="row">
           <a className="button primary" href="#library">Get more models</a>
@@ -219,28 +169,18 @@ export default function ModelLaboratory() {
       </div>
       <ErrorNote>{error ?? action.error}</ErrorNote>
       {data && Object.entries(data.provider_errors).map(([p, e]) => <ErrorNote key={p}>{e}</ErrorNote>)}
-      {fallback?.provisional && !better && (
+      {fallback?.provisional && (
         <div className="notice" data-tone="warn">
-          <strong>{names.get(fallback.model_id)}</strong> is the default for now.{" "}
-          {latest(fallback.model_id)
-            ? `It scored ${Math.round(latest(fallback.model_id)!.score! * 100)}% on this machine. Benchmark other models to compare, then choose one.`
-            : fallback.reason}
-        </div>
-      )}
-      {better && (
-        <div className="notice row spread" data-tone="good">
-          <span><strong>{better.model_ref}</strong> has the best measured score, {Math.round(better.score * 100)}%.</span>
-          <button className="button primary" onClick={() => action.run(() => api("/models/roles/default", "PUT", { model_id: better.model_id }))}>Make it the default</button>
+          <strong>{names.get(fallback.model_id)}</strong> is the default for now. {fallback.reason}
         </div>
       )}
       <Section title="Available models">
         {data?.models.length === 0 && <Empty>No models yet. Download one below, or connect a cloud provider.</Empty>}
         <div className="table-wrap">
           <table>
-            <thead><tr><th>Model</th><th>Size</th><th>Memory</th><th className="right">Context</th><th className="right">Score</th><th className="right">Speed</th><th>Actions</th></tr></thead>
+            <thead><tr><th>Model</th><th>Size</th><th>Memory</th><th className="right">Context</th><th>Actions</th></tr></thead>
             <tbody>
               {data?.models.filter((m) => m.installed).map((m) => {
-                const score = latest(m.id);
                 const isDefault = m.id === fallback?.model_id;
                 return (
                   <tr key={m.id}>
@@ -253,11 +193,8 @@ export default function ModelLaboratory() {
                     <td className="small">{m.cloud ?? `${m.parameter_size ?? ""} ${m.quantization ?? ""}`}</td>
                     <td title={m.fit.message}><Status {...PLACEMENT[m.fit.placement]!} /></td>
                     <td className="right num">{m.context_length.toLocaleString()}</td>
-                    <td className="right num">{score ? `${Math.round(score.score! * 100)}%` : <span className="muted">not measured</span>}</td>
-                    <td className="right num">{score?.tokens_per_second ? `${score.tokens_per_second.toFixed(0)}/s` : ""}</td>
                     <td>
                       <div className="row small">
-                        <button className="link" disabled={running || action.busy} onClick={() => benchmark(m)}>Benchmark</button>
                         <button className="link" onClick={() => setEditing(editing === m.id ? null : m.id)}>Settings</button>
                         {!isDefault && m.supports_tools && (
                           <button className="link" onClick={() => action.run(() => api("/models/roles/default", "PUT", { model_id: m.id }))}>Make default</button>
@@ -276,17 +213,6 @@ export default function ModelLaboratory() {
       </Section>
       <ModelLibrary installed={data?.models.filter((m) => m.installed).length ?? 0} onChanged={reload} />
       <CloudModels onChanged={reload} />
-      <Section
-        title="Benchmark results"
-        aside={running && <button className="button danger" onClick={() => action.run(() => api("/models/evaluations/cancel", "POST"))}>Stop benchmark</button>}
-      >
-        {evaluations.data?.length === 0 && <Empty>Nothing measured yet. A benchmark takes a few minutes and uses the GPU.</Empty>}
-        {evaluations.data && evaluations.data.length > 0 && (
-          <ul className="list">
-            {evaluations.data.map((e) => <Result key={e.id} evaluation={e} name={names.get(e.model_id) ?? "Removed model"} />)}
-          </ul>
-        )}
-      </Section>
     </div>
   );
 }

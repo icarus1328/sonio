@@ -54,7 +54,6 @@ def list_models(c: ContainerDep) -> dict[str, Any]:
     return {
         "models": models,
         "assignments": [as_dict(a) for a in c.models.assignments()],
-        "recommendation": c.models.recommendation(),
         "provider_errors": errors,
     }
 
@@ -140,17 +139,6 @@ def assign(role: str, body: Assignment, c: ContainerDep) -> dict[str, Any]:
     return {"ok": True}
 
 
-@router.get("/evaluations")
-def evaluations(c: ContainerDep) -> list[dict[str, Any]]:
-    return [{**as_dict(e), "cases": [as_dict(x) for x in cases]} for e, cases in c.evaluations.history()]
-
-
-@router.post("/evaluations/cancel")
-def cancel_evaluation(c: ContainerDep) -> dict[str, Any]:
-    c.evaluations.cancel()
-    return {"ok": True}
-
-
 @router.delete("/{model_id}", status_code=204)
 def delete(model_id: str, c: ContainerDep) -> None:
     """Delete a local model from this computer."""
@@ -160,11 +148,6 @@ def delete(model_id: str, c: ContainerDep) -> None:
 @router.patch("/{model_id}")
 def configure(model_id: str, body: ModelSettings, c: ContainerDep) -> dict[str, Any]:
     return as_dict(c.models.configure(model_id, body.model_dump(exclude_unset=True)), "chat_template")
-
-
-@router.post("/{model_id}/evaluate", status_code=202)
-def evaluate(model_id: str, c: ContainerDep) -> dict[str, Any]:
-    return as_dict(c.evaluations.start(model_id))
 
 
 @router.post("/{model_id}/unload")

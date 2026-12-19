@@ -45,10 +45,6 @@ class TaskService:
             self.transition(session, task, S.ASSIGNED, actor, f"Assigned to {task.role}")
         self.transition(session, task, S.IN_PROGRESS, actor)
 
-    def next_ready(self, session: Session, workflow_id: str) -> Task | None:
-        """The first task that can start."""
-        return next(iter(self.ready(session, workflow_id)), None)
-
     def begun(self, session: Session, workflow_id: str, attempts: int) -> list[Task]:
         """Tasks that somebody works on or has to continue, when several run at the same time."""
         tasks = session.scalars(select(Task).where(Task.workflow_id == workflow_id).order_by(Task.number))

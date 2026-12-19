@@ -114,4 +114,4 @@ Cloud providers (`cloud.py`, `claude.py`) implement the same protocol, so agents
 - **A model runtime:** implement `ModelProvider` and add it in `application/container.py`.
 - **A role:** add a `RoleTemplate` in `agents/roles.py`, and name it in the plan schema if the planner may use it.
 - **A working method:** add a `Guide` for an `Activity` in `agents/skills.py`.
-- **Built-in support for a language:** add a profile in `shared/languages`. If no engine fits its tools, implement `Toolchain` (`testing/profile.py`) and add it in `testing/toolchains.py`.
+- **Languages:** agents choose them and write the project's commands to `sonio.json`; nothing has to be added to Sonio for a new one. `testing/` only keeps what the play button needs to start projects of earlier versions that have no `sonio.json`: where the Python and JavaScript parts of a project are and how their programs start.

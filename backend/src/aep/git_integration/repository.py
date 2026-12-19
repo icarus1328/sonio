@@ -127,10 +127,6 @@ class GitRepository:
     def merge_base(self, a: str, b: str) -> str:
         return self._git("merge-base", a, b).strip()
 
-    def stash(self, message: str) -> None:
-        """Set uncommitted changes aside without losing them."""
-        self._git("stash", "push", "-q", "--include-untracked", "-m", message)
-
     def status(self) -> list[str]:
         return [line for line in self._git("status", "--porcelain", "-uall").splitlines() if line]
 
@@ -237,34 +233,6 @@ class GitRepository:
 
     def contains(self, commit: str) -> bool:
         return self._git("rev-list", "--count", f"HEAD..{commit}").strip() == "0"
-
-    def fast_forward(self, commit: str) -> None:
-        self._git("merge", "-q", "--ff-only", commit)
-
-    def take_over(self, commit: str, mine: Callable[[str], bool]) -> list[str]:
-        """Merge the finished work of others. Returns the files that both sides changed in the same place.
-
-        Of those, the whole version of one side stays: this one if `mine` says so, and otherwise the other one.
-        """
-        message = "Take over the work of others"
-        merge = ["merge", "-q", "--no-ff", "--no-verify", "-m", message, commit]
-        try:
-            self._git(*merge)
-            return []
-        except GitError:
-            unclear = [f for f in self._git("diff", "--name-only", "--diff-filter=U", "-z").split("\0") if f]
-            if not unclear:
-                raise
-        for path in unclear:
-            side = "--ours" if mine(path) else "--theirs"
-            try:
-                self._git("checkout", side, "--", path)
-                self._git("add", "--", path)
-            except GitError:  # that side deleted it
-                self._git("rm", "-q", "--cached", "--ignore-unmatch", "--", path)
-                (self.path / path).unlink(missing_ok=True)
-        self._git("commit", "-q", "--no-verify", "-m", message)
-        return unclear
 
     def merge_work(self, commit: str, message: str, clashes: str = "stop") -> list[str]:
         """Merge a commit into this branch. Returns the files that both sides changed in the same place.

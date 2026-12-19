@@ -13,7 +13,7 @@ from typing import Any, Protocol, TypeVar
 from pydantic import BaseModel
 from sqlalchemy import select
 
-from aep.agents.loop import CHARS_PER_TOKEN, run_tool_loop
+from aep.agents.loop import run_tool_loop
 from aep.agents.registry import AgentRegistry
 from aep.agents.skills import CAREFUL, Activity, Guide, guide_for, instructions_with
 from aep.config import Settings
@@ -113,12 +113,6 @@ class AgentSession:
         self._heard = utcnow()
         self.summary: str | None = None
         self.finished = False  # whether work() ended because the agent said so
-
-    @property
-    def context_chars(self) -> int:
-        """Room for context material in a prompt, leaving space for instructions, dialogue and the answer."""
-        tokens = self.model.context_length - self.model.max_output_tokens
-        return max(int(tokens * CHARS_PER_TOKEN * 0.6) - (len(self._guide.text) if self._guide else 0), 4000)
 
     def _write_transcript(self, kind: str, **data: Any) -> None:
         with self._transcript.open("a", encoding="utf-8") as f:
