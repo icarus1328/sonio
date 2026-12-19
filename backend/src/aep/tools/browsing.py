@@ -63,6 +63,7 @@ class AgentBrowser:
         if action not in ACTIONS:
             return ToolResult(False, f"browser needs an action: {', '.join(ACTIONS)}.")
         with self._lock:
+            note = ""
             try:
                 if action == "open":
                     self._open(str(given.get("url") or "").strip())
@@ -73,10 +74,10 @@ class AgentBrowser:
                 elif action == "fill":
                     if not isinstance(given.get("text"), str):
                         return ToolResult(False, "fill needs `text`: what to type, or the choice to select.")
-                    self._browser.fill(self._number(given), given["text"])
+                    note = self._browser.fill(self._number(given), given["text"])
                 elif action == "press":
                     self._browser.press(str(given.get("key") or ""))
-                return ToolResult(True, self._page())
+                return ToolResult(True, (f"{note}\n\n" if note else "") + self._page())
             except OperationCancelled:
                 raise
             except (AepError, OSError, ValueError) as exc:

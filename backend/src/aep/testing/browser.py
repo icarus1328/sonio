@@ -118,6 +118,20 @@ _FILL = r"""
 })
 """
 
+# What a field or a list of choices holds now.
+_HOLDS = r"""
+(n => {
+  const e = document.querySelector(`[data-sonio="${n}"]`);
+  if (!e) return null;
+  if (e.tagName === "SELECT") {
+    const o = e.selectedOptions[0];
+    return {list: true, text: o ? o.text : "", value: o ? o.value : ""};
+  }
+  const text = e.isContentEditable ? e.innerText : e.value;
+  return {list: false, text: text || "", value: text || ""};
+})
+"""
+
 _FIND = r"""
 (n => {
   const e = document.querySelector(`[data-sonio="${n}"]`);
@@ -367,13 +381,23 @@ class Browser:
         self._ask("Input.dispatchMouseEvent", type="mouseReleased", **where)
         self._settle()
 
-    def fill(self, number: int, text: str) -> None:
+    def fill(self, number: int, text: str) -> str:
+        """Type into a field or choose from a list. Returns what the page did with it, if that is not what was given."""
         problem = self._run(f"{_FILL}({number}, {json.dumps(text)})")
         if problem == "missing":
             raise BrowserError(f"There is no element with the number {number}. Look at the page again.")
         if problem:
             raise BrowserError(problem)
         self._settle(3)
+        now = self._run(f"{_HOLDS}({number})")
+        if now is None or text.strip() in (now["text"].strip(), now["value"]):
+            return ""
+        if not now["list"]:
+            return f'After "{text}" was typed, the page changed the field: it now holds "{now["text"].strip()[:200]}".'
+        return (
+            f'"{text}" was chosen as a person chooses it, and the page then put the list back to '
+            f'"{now["text"].strip()}". The page did that itself: for its user this choice does nothing.'
+        )
 
     def press(self, key: str) -> None:
         codes = {"Enter": (13, "\r"), "Escape": (27, ""), "Tab": (9, ""), "Space": (32, " ")}

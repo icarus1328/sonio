@@ -14,11 +14,10 @@ Errors have the form `{"error": {"code": "conflict", "message": "..."}}`. Invali
 | `PATCH /projects/{id}/settings` | `{parallel, principles, stages, budget_usd, budget_minutes, agent_models, local_only}` and older ones. `budget_usd` and `budget_minutes` are for one piece of work: when one is reached the work pauses before the next model call (0: no limit). `agent_models` is `{role: model id}` for this project, with `default` for agents without their own. `local_only` refuses cloud models for this project: work pauses if an agent has none on this computer. Older: `{require_plan_approval, team, parallel, race, models}`. `race` lets two agents compete for each difficult task. `models` is `{escalate, start, cloud}`: go on with larger local models after failures, a small model for easy tasks, and a cloud model as the last resort. `team` uses several agents for small work too, and `parallel` (1 to 8) is how many work at the same time |
 | `GET /projects/{id}/files`, `.../files/content?path=`, `.../git` | Browse files and history |
 | `POST /projects/{id}/workflows` | Start work with `{request}`. One at a time per project |
-| `GET /projects/{id}/lessons`, `DELETE /projects/{id}/lessons/{lesson}` | What went wrong in this project and what helped; forget one |
 | `GET /projects/{id}/run/programs` | What can be started: `{title, web, first}`. The play button starts those with `first`, which belong together |
 | `POST /projects/{id}/run`, `GET`, `DELETE` | Start with `{program, arguments}`; output of `?program=` since the character `?since=`, its state and address, and those of all `programs`; stop and delete the copy. Refused while work is active. Ends by itself when nobody has asked for the state for 5 minutes |
 | `POST /projects/{id}/run/input`, `/run/stop` | Send a line with `{program, text}`; stop `{program}`, or all with `null`, but keep what they saved |
-| `GET /workflows/{id}` | Everything about one request: criteria, tasks, agents, commands, tests, evidence, findings |
+| `GET /workflows/{id}` | Everything about one request: criteria, tasks, agents, commands, evidence |
 | `GET /workflows/{id}/diff` | All changes of this request |
 | `POST /workflows/{id}/pause`, `/resume`, `/cancel`, `/accept` | Control. `accept` merges into the main branch and, in an application that is built in stages, starts the next stage |
 | `POST /projects/{id}/stages/continue` | Build the next stage, or again the one whose work failed or was stopped. With `?again=true` also a stage that is finished but was not merged. `GET /projects/{id}` lists `stages`; a finished stage that waits for your decision has `unconfirmed`, the criteria that were not confirmed. Merge it with `POST /workflows/{id}/accept` |
@@ -28,7 +27,7 @@ Errors have the form `{"error": {"code": "conflict", "message": "..."}}`. Invali
 | `GET /workflows/{id}/picture` | The last picture of the pages that were tried in a browser |
 | `GET /workflows/{id}/pull-request`, `POST` | What would be published, or why that is not possible; publish it with `{title, body}` |
 | `POST /approvals/{id}` | `{approved, comment}` |
-| `GET /tasks/{id}/history`, `/agent-runs/{id}/tool-calls`, `/test-runs/{id}/results`, `/commands/{id}/output` | Detailed records |
+| `GET /tasks/{id}/history`, `/agent-runs/{id}/tool-calls`, `/commands/{id}/output` | Detailed records |
 | `GET /models`, `POST /models/refresh`, `PATCH /models/{id}` | Models and their settings. For a cloud model also its prices in US dollars for a million tokens: `price_input`, `price_output`, `price_cache_read`, `price_cache_write` (null: the list price in `list_price`). `edit_format` is `replace` or `patch`: whether agents on this model also get `apply_patch` (null: by the name of the model, shown in `edits_with`) |
 | `GET /workflows/{id}/live` | What every agent of this work is doing right now: the answer its model is writing, the tool call that runs, its todo list and its last calls. Empty when nobody is at work |
 | `GET /workflows/{id}/usage` | Every model call of a piece of work with its input, cached input and output tokens, and the cost so far |

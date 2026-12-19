@@ -476,8 +476,10 @@ def test_a_model_is_told_in_words_what_the_items_of_a_list_look_like():
 PAGE = """<!doctype html><title>Names</title>
 <form><label>Name <input id="name"></label><button>Add</button></form>
 <label>Show <select id="who"><option>All</option><option>Mia</option></select></label>
+<label>Sort <select id="sort"><option>Newest</option><option>Oldest</option></select></label>
 <ul id="list"></ul><p id="said"></p>
 <script>
+document.getElementById('sort').addEventListener('change', e => { e.target.selectedIndex = 0; });
 const show = async () => {
   const names = await (await fetch('/api')).json();
   const who = document.getElementById('who').value;
@@ -541,6 +543,9 @@ def test_an_agent_uses_a_page_of_its_server_in_a_browser(platform_broker, ws):
         text = chosen.text.split("What can be used:")[0]
         assert "Mia" in text and "Ben" not in text, chosen.text  # what the page shows after the choice
         assert '(chosen now: "Mia")' in chosen.text and '(chosen now: "All")' in added.text
+        sort = next(n for label, n in numbers.items() if label.startswith("Sort"))
+        undone = browser.use({"action": "fill", "number": sort, "text": "Oldest"})  # a choice that the page undoes
+        assert undone.ok and 'put the list back to "Newest"' in undone.text and "put the list back" not in chosen.text
         assert "no such choice" in browser.use({"action": "fill", "number": show, "text": "Zoe"}).text
         assert "browser needs an action" in browser.use({"action": "dance"}).text
     finally:
