@@ -39,7 +39,7 @@ What I checked myself, in a copy of the result with an empty store, in the brows
 | Search that finds nothing | says so, Clear brings the board back |
 | Tasks after a restart of the server | still there |
 | **Choose a person** | **does nothing.** The page rebuilds the list of persons before it reads the choice, so the choice is always "All" |
-| Store as delivered | `data/tasks.json` is committed with 9 tasks that the agents added while testing |
+| Store as delivered | `data/tasks.json` is committed with 6 tasks that the agents added while testing |
 
 **The verify agent confirmed the person filter although it does not work.** The evidence in the delivery report shows why: for all three criteria of stage 3 it ran a Python script that filters `data/tasks.json` by itself, and never used the page. This is what the cited evidence is for: the weak proof is visible in the report. Sonio did not change the verdict, as decided. It is the strongest argument so far for giving the verify agent a browser.
 
