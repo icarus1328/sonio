@@ -12,6 +12,7 @@ from urllib.parse import urljoin, urlsplit
 import httpx
 
 from aep.model_runtime.types import ToolSpec
+from aep.tools.browsing import BROWSER, AgentBrowser
 from aep.tools.shell import AgentShell
 from aep.tools.toolbox import Extra, ToolResult
 
@@ -140,7 +141,12 @@ def _text(given: dict[str, Any], name: str) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
-def agent_tools(shell: AgentShell, save_todo: Callable[[list[dict[str, str]]], None], commands: bool = True) -> Extra:
+def agent_tools(
+    shell: AgentShell,
+    save_todo: Callable[[list[dict[str, str]]], None],
+    commands: bool = True,
+    browser: AgentBrowser | None = None,
+) -> Extra:
     """The tools of one agent. `commands` is False for an agent that may only look."""
 
     def kind(given: dict[str, Any]) -> str:
@@ -179,6 +185,8 @@ def agent_tools(shell: AgentShell, save_todo: Callable[[list[dict[str, str]]], N
         TODO.name: (TODO, todo),
         FETCH.name: (FETCH, lambda g: fetch(_text(g, "url"))),
     }
+    if browser is not None:
+        tools[BROWSER.name] = (BROWSER, browser.use)
     if commands:
         run_spec, start_spec, unix = RUN, START, {"shell": _SHELL_UNIX}
         if shell.unix:  # only named to the model where it is installed

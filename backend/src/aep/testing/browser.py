@@ -344,6 +344,10 @@ class Browser:
             raise BrowserError(f"{address} could not be opened: {failed}")
         self._settle()
 
+    def allow(self, address: str) -> None:
+        """One more server of the project that pages may load from."""
+        self._allowed.add(origin(address))
+
     def look(self) -> Page:
         return Page(**self._run(_LOOK))
 

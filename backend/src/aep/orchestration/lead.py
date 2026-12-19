@@ -61,6 +61,7 @@ from aep.orchestration.places import Places
 from aep.orchestration.report import render_report
 from aep.orchestration.services import Services, State, spent
 from aep.testing.any_toolchain import MANIFEST
+from aep.tools.browsing import AgentBrowser
 from aep.tools.extras import agent_tools
 from aep.tools.shell import AgentShell
 from aep.tools.toolbox import Actions, Extra, Permissions, Toolbox, ToolResult
@@ -129,8 +130,9 @@ _JUDGE = ToolSpec(
                 "type": "array",
                 "items": {"type": "string"},
                 "description": "The tool calls of this session that show it: for each one the command, address or "
-                "file, exactly as you gave it to the tool. The report prints them with the output that was recorded. "
-                "Without them the report says 'no evidence' next to your judgement.",
+                "file, exactly as you gave it to the tool. A step in the browser is named like this: browser click 4, "
+                "browser fill 3 Mia, browser open http://127.0.0.1:3000/. The report prints them with the output that "
+                "was recorded. Without them the report says 'no evidence' next to your judgement.",
             },
         },
         "required": ["criterion", "confirmed", "evidence", "calls"],
@@ -165,6 +167,14 @@ def _names(wanted: str, given: str) -> bool:
     return wanted == given or (min(len(wanted), len(given)) >= 8 and (wanted in given or given in wanted))
 
 
+def _said(call: ToolCall) -> list[Any]:
+    """What an agent can name a call by. A step in the browser is named as a whole: "browser fill 3 Mia"."""
+    if call.tool != "browser":
+        return list(call.arguments.values())
+    parts = [call.arguments.get(k) for k in ("action", "url", "number", "text", "key")]
+    return ["browser " + " ".join(str(p) for p in parts if p not in (None, ""))]
+
+
 def cited_calls(db: Database, run_id: str, named: list[str]) -> tuple[list[dict[str, Any]], list[str], list[str]]:
     """The recorded tool calls of an agent that it names as evidence: what it gave the tool and what came back.
 
@@ -181,7 +191,7 @@ def cited_calls(db: Database, run_id: str, named: list[str]) -> tuple[list[dict[
         (call, value.split("... [")[0] if value.endswith("chars]") else value)  # long arguments are stored shortened
         for call in calls
         if call.tool not in _NO_EVIDENCE
-        for value in call.arguments.values()
+        for value in _said(call)
         if isinstance(value, str) and value.strip()
     ]
     found: list[dict[str, Any]] = []
@@ -830,7 +840,9 @@ class LeadNodes:
             syntax_problem=lambda path, content: None,  # what an agent writes is its own affair
             is_new=lambda path: ctx.repo.committed_text(path) is None,
         )
-        tools = {**agent_tools(shell, save_todo, "run_command" in agent.definition.tools), **(extra or {})}
+        browser = AgentBrowser(self._s.broker, ctx.workspace, ctx.cancelled)
+        commands = "run_command" in agent.definition.tools
+        tools = {**agent_tools(shell, save_todo, commands, browser if commands else None), **(extra or {})}
         toolbox = Toolbox(ctx.workspace, permissions, actions, tools)
         try:
             return agent.work(prompt, toolbox, before_call=lambda: self._may_go_on(ctx))
@@ -838,6 +850,7 @@ class LeadNodes:
             self._s.events.emit("agent.stalled", exc.message, agent.scope, level="warning")
             return f"Stopped early: {exc.message}"
         finally:
+            browser.close()
             shell.close()  # a server that it started must not outlive it
 
     def _may_go_on(self, ctx: RunContext) -> None:

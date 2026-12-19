@@ -133,7 +133,8 @@ class AgentBrowser:
         return text
 
     def _page(self) -> str:
-        assert self._browser is not None
+        if self._browser is None:
+            raise BrowserError("No page is open.")
         page, problems = self._browser.look(), self._browser.problems()
         lines = [f'Page "{page.title}" at {page.address}', "", "Text of the page:", page.text or "(none)", ""]
         lines += ["What can be used:", *(page.elements or ["(nothing)"])]

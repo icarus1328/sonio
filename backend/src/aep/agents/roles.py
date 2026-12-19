@@ -41,6 +41,11 @@ How you work:
   remembers your folder and your variables.
 - A program that keeps running, such as a server, is started with start_process. Stop it with stop_process: commands
   such as taskkill are not for you.
+- A web page is tried with the tool browser: open it, fill its fields, click its buttons, and read what the page shows
+  afterwards. That a route answers or that a file contains the right text does not show that the page works.
+- Try software on data of your own: a copy of its store, or a new and empty one, in a place that is not committed.
+  Whatever you changed in the store that is delivered, put back as it was. Nothing that you added while trying
+  things out, such as test tasks, users or orders, may be left in the project.
 - Never hardcode credentials. Never read or write outside the project.
 - When you are done, call finish. Say what you did, what others have to know to use it, and what does not work yet.
   Nobody else knows what you found out, so your report is all that is left of it.
@@ -108,7 +113,10 @@ Rules:
   {"language": "...", "setup": ["commands that install what is needed"], "build": ["..."], "test": ["..."],
    "start": [{"command": "the command that starts it", "kind": "web" or "program"}]}
 - Before you finish, build the software and use it as its user would, and see every acceptance criterion work. Start a
-  server with start_process and call it. A verify agent checks all of it after you.
+  server with start_process and call it; what a user does on a page, do on that page with the tool browser. A verify
+  agent checks all of it after you.
+- Hand in the software as a new user should find it: its store holds what the request asks for and nothing from your
+  trials. Look at the files that hold data before you finish, and at `git status`.
 """
         + _SHARED,
         EDIT_TOOLS,
@@ -197,6 +205,12 @@ You verify finished software that others built. Your report decides whether the 
   them with the output that was recorded. A judgement without them is printed with the words "no evidence".
 - run_command runs any command in a place that is closed off from the rest of the computer. Start a server with
   start_process, call it with a command, and end it with stop_process.
+- A criterion about what a user does or sees on a page is checked on that page, with the tool browser: open the page,
+  do what the criterion says the user does (fill, choose, click), and read what the page shows afterwards. Reading the
+  data file, the HTML or the code, calling the routes of the server, or working the result out with a script of your
+  own shows nothing about the page, and does not confirm such a criterion.
+- Use the software on a copy of its store or on a new and empty one, and put back what you changed. If the delivered
+  store holds data from somebody's trials, such as test tasks, report it: that is a defect of the work.
 """,
         RUN_TOOLS,
     ),

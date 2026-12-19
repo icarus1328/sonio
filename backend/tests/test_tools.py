@@ -471,3 +471,86 @@ def test_a_model_is_told_in_words_what_the_items_of_a_list_look_like():
     assert 'Each item of `tasks` is an object with these fields: "title" (string: A few words); "agent"' in said
     assert '"state" ("pending" or "in_progress" or "done")' in spelled_out(TODO).description
     assert spelled_out(RUN) is RUN  # nothing to add where no list of objects is taken
+
+
+PAGE = """<!doctype html><title>Names</title>
+<form><label>Name <input id="name"></label><button>Add</button></form>
+<label>Show <select id="who"><option>All</option><option>Mia</option></select></label>
+<ul id="list"></ul><p id="said"></p>
+<script>
+const show = async () => {
+  const names = await (await fetch('/api')).json();
+  const who = document.getElementById('who').value;
+  document.getElementById('list').innerHTML =
+    names.filter(n => who === 'All' || n === who).map(n => `<li>${n}</li>`).join('');
+};
+document.querySelector('form').addEventListener('submit', async e => {
+  e.preventDefault();
+  const name = document.getElementById('name').value;
+  if (!name) { document.getElementById('said').textContent = 'A name is needed'; return; }
+  await fetch('/api?add=' + encodeURIComponent(name));
+  show();
+});
+document.getElementById('who').addEventListener('change', show);
+show();
+</script>"""
+PAGE_SERVER = """import http.server, json, pathlib, urllib.parse
+names = []
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def do_GET(self):
+        url = urllib.parse.urlsplit(self.path)
+        if url.path == '/api':
+            names.extend(urllib.parse.parse_qs(url.query).get('add', []))
+            body, kind = json.dumps(names).encode(), 'application/json'
+        else:
+            body, kind = pathlib.Path('page.html').read_bytes(), 'text/html'
+        self.send_response(200); self.send_header('Content-Type', kind); self.end_headers(); self.wfile.write(body)
+print('listening', flush=True)
+http.server.HTTPServer(('127.0.0.1', 8767), H).serve_forever()
+"""
+
+
+def test_an_agent_uses_a_page_of_its_server_in_a_browser(platform_broker, ws):
+    from aep.testing.browser import find_browser
+    from aep.tools.browsing import AgentBrowser
+
+    if find_browser() is None:
+        pytest.skip("needs Microsoft Edge or Chrome")
+    commit(ws[0], {"server.py": PAGE_SERVER, "page.html": PAGE})
+    shell = shell_of(platform_broker, ws, None)
+    browser = AgentBrowser(platform_broker, ws[0], lambda: False)
+    try:
+        assert "No page is open" in browser.use({"action": "look"}).text
+        assert not browser.use({"action": "open", "url": "https://example.com/"}).ok  # only servers of the project
+        assert shell.start("server", "python server.py").ok
+        page = browser.use({"action": "open", "url": "http://127.0.0.1:8767/"})
+        assert page.ok and 'Page "Names" at http://127.0.0.1:8767/' in page.text, page.text
+        numbers = {
+            line.split(": ", 1)[1]: int(line[1 : line.index("]")]) for line in page.text.splitlines() if line[:1] == "["
+        }
+        assert "A name is needed" in browser.use({"action": "click", "number": numbers["Add"]}).text
+        for name in ("Mia", "Ben"):
+            assert browser.use({"action": "fill", "number": numbers["Name"], "text": name}).ok
+            added = browser.use({"action": "click", "number": numbers["Add"]})
+        assert "Mia\nBen" in added.text
+        show = next(n for label, n in numbers.items() if label.startswith("Show"))
+        chosen = browser.use({"action": "fill", "number": show, "text": "Mia"})  # a list of choices
+        text = chosen.text.split("What can be used:")[0]
+        assert "Mia" in text and "Ben" not in text, chosen.text  # what the page shows after the choice
+        assert "no such choice" in browser.use({"action": "fill", "number": show, "text": "Zoe"}).text
+        assert "browser needs an action" in browser.use({"action": "dance"}).text
+    finally:
+        browser.close()
+        shell.close()
+    assert "browser" in agent_tools(shell, lambda i: None, True, browser)
+
+
+def test_a_step_in_the_browser_is_named_as_a_whole():
+    from aep.database.models import ToolCall
+    from aep.orchestration.lead import _said
+
+    step = ToolCall(tool="browser", arguments={"action": "fill", "number": 3, "text": "Mia"})
+    assert _said(step) == ["browser fill 3 Mia"]
+    assert _said(ToolCall(tool="browser", arguments={"action": "look"})) == ["browser look"]
+    assert _said(ToolCall(tool="run_command", arguments={"command": "dir", "seconds": 5})) == ["dir", 5]
