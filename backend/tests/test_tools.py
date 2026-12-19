@@ -588,3 +588,9 @@ def test_a_call_named_as_an_object_is_understood():
     assert _named({"action": "fill", "number": 4, "text": "Mia"}) == "fill 4 Mia"
     assert _named({"type": "browser", "args": {"action": "look"}}) == "browser look"
     assert _named({}) == ""
+    from aep.orchestration.lead import _JUDGE
+    from aep.tools.toolbox import wrong_arguments
+
+    given = {"criterion": 1, "expected": "a", "observed": "b", "verdict": "confirmed"}
+    assert wrong_arguments(_JUDGE, {**given, "calls": [{"action": "fill", "number": 4, "text": "Mia"}, "dir"]}) is None
+    assert "must be a list" in wrong_arguments(_JUDGE, {**given, "calls": "dir"})

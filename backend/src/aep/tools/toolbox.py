@@ -145,6 +145,8 @@ def wrong_arguments(spec: ToolSpec, arguments: dict[str, Any]) -> str | None:
 
 def _wrong(name: str, value: object, schema: dict[str, Any]) -> str | None:
     kind = schema.get("type")
+    if kind is None:
+        return None  # the tool takes anything here and reads it itself
     wanted = _KINDS.get(str(kind))
     if wanted is None:  # numbers and true or false: a tool reads them from a text as well
         return f"{name} cannot be {_named(value)}." if isinstance(value, list | dict) else None
