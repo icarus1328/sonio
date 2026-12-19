@@ -118,7 +118,7 @@ Missing. `model_evaluation/` compares models on five small fixed tasks of the ol
 
 ## Leftover code
 
-Unused by the new flow. I propose to delete it once you agree. Lines are approximate.
+Unused by the new flow. **State on 19 December 2026:** everything in this table is deleted except the tables and columns (they hold data of earlier projects, see PROGRESS.md), the part of the built-in languages that the play button needs, and the old browser tests. Lines are approximate.
 
 | What | Lines | Note |
 |---|---|---|

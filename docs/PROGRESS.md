@@ -2,6 +2,49 @@
 
 What was done, how it was tested, what failed, what is next. Newest session first.
 
+## 19 December 2026, morning: leftover code removed, task board built again
+
+You said: remove the rest of item 8 and build the task board again.
+
+### Leftover code
+
+Removed, about 3,900 lines in 45 files (commit `aeb5b8a`):
+
+- The model benchmark: `model_evaluation/`, its three routes, the Score and Speed columns, the Benchmark button and the results list in Neural Core, and the recommendation by score. Models are compared with `evals/` now.
+- The plans of the old pipeline in `agents/schemas.py`. What the Requirement Generator uses stayed.
+- Of the built-in languages, everything except what the play button needs to start projects of earlier versions: where the Python and JavaScript parts are, and how their programs start. Gone: installing packages, builds, test commands, reading test reports, inspecting tests, guides, the static scan, `orchestration/quality.py`, `testing/acceptance.py`, `testing/junit.py`, `security/static_scan.py`, the files in `shared/languages` and the two lists of approved packages. `testing/` went from about 2,700 to 870 lines, of which 414 are `browser.py`.
+- Methods without callers in `services.py`, `context.py`, `tasks.py`, `repository.py`, `broker.py`, and the tests of all of the above.
+
+Kept on purpose: `testing/browser.py` (for the browser tool of the verify agent), approvals, `LiveRuns.serving`, and the old browser tests, which `scripts/test.ps1 -E2E` still starts.
+
+**Not done: the tables.** `milestones` (35 rows), `task_dependencies` (50), `findings` (26), `test_runs` (281), `test_results` (3,733), `model_evaluations` (9) and `model_evaluation_cases` (80) hold data of your earlier projects, and the pages of those projects still show the first five. Dropping them cannot be undone, so no migration was written. `lessons` is empty. The columns `crew`, `race` and `trial` are still there too.
+
+Tests: 385 backend tests passed with 1 failure, a test of the removed JavaScript check; it is removed and its file passes (12). Ruff and mypy clean (101 source files). 34 interface tests pass, tsc clean.
+
+### Task board on gpt-oss:20b, third build
+
+`evals/results/gpt-oss-20b-task-board-3.jsonl`. All four stages built, verified and merged in 20 minutes (the first build took 30 and stopped in stage 4). Two repair rounds. No stage waited, so the decision buttons were again not seen in the browser.
+
+What I checked myself, in a copy of the result with an empty store, in the browser and over /api:
+
+| Check | Result |
+|---|---|
+| Add a task, it shows in "To do" with the person | works |
+| Form without a title | "Title is required", nothing added |
+| Title of 201 characters | refused with 400, nothing stored |
+| `<b>bold</b>` as a title | shown as text |
+| Move forward, back; counts in the headings | works |
+| Delete a task in "Done" | works |
+| Search "PAINT" | finds both paint tasks, not "Call Ben" |
+| Search that finds nothing | says so, Clear brings the board back |
+| Tasks after a restart of the server | still there |
+| **Choose a person** | **does nothing.** The page rebuilds the list of persons before it reads the choice, so the choice is always "All" |
+| Store as delivered | `data/tasks.json` is committed with 9 tasks that the agents added while testing |
+
+**The verify agent confirmed the person filter although it does not work.** The evidence in the delivery report shows why: for all three criteria of stage 3 it ran a Python script that filters `data/tasks.json` by itself, and never used the page. This is what the cited evidence is for: the weak proof is visible in the report. Sonio did not change the verdict, as decided. It is the strongest argument so far for giving the verify agent a browser.
+
+**The Unix shell is used.** Of 158 `run_command` calls, 111 named `shell=bash` (93 ended well), and 16 of 28 `start_process` calls. The first build stopped in stage 4 because Ollama could not read a curl command with cmd quoting; nothing like it happened this time. `apply_patch`: 17 worked, 4 were refused.
+
 ## 19 December 2026, last: a Unix shell for agents
 
 You said: download busybox.
