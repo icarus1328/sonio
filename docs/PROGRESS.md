@@ -2,6 +2,60 @@
 
 What was done, how it was tested, what failed, what is next. Newest session first.
 
+## 19 December 2026, midday: old tables dropped, a browser for the agents
+
+Your instructions: back up and drop the old tables, a browser tool for every agent, no test data in delivered apps, fix the person filter through Sonio, show the decision buttons, report the Anthropic calls and check for the key.
+
+### The tables
+
+- **Backup:** `docs/history/db-backup-2026-12-19/`, made with pg_dump 18 before anything was dropped. `tables.sql` (1.9 MB) holds `milestones`, `task_dependencies`, `findings`, `lessons`, `test_runs`, `test_results`, `model_evaluations` and `model_evaluation_cases` with their data. `tasks_milestone_crew_race.csv` and `workflows_trial.csv` hold the dropped columns with the ids of their rows. The folder is **not in Git**: the test output in it contains paths of this computer and code of earlier projects. No key-shaped text is in it.
+- **Migration 0017** dropped the eight tables (`lessons` was empty) and the columns `tasks.milestone_id`, `tasks.crew`, `tasks.race` and `workflows.trial`. It ran on your database at the restart; the tables and columns are gone.
+- **Pages:** the sections "Review findings", "Open serious findings" and "Trial run", the grouping of tasks by milestone, and the routes for lessons and test results are removed. The Plan tab now lists every task; before, it only listed tasks that had a milestone, so the tasks that the lead hands out today never showed there. An old project page was opened afterwards and loads.
+- To bring the data back: `psql -f docs/history/db-backup-2026-12-19/tables.sql` into the database, after `alembic downgrade 0016`.
+
+### Browser tool
+
+`browser`, for every agent that may run commands (`tools/browsing.py`, on `testing/browser.py`): open, look, click, fill, press. Edge or Chrome of this computer, without a window, with an empty profile that is deleted afterwards. The agent's server runs in the sandbox, so the same tunnel as for the play button carries the connections there. The browser can load from nothing else. Every answer is the text of the page, its numbered buttons, fields and choices, and what went wrong on it. A list of choices shows which entry is chosen, and when a page undoes a choice the answer says so in a sentence. A browser step can be named as evidence ("browser fill 4 Mia").
+
+Test: `test_an_agent_uses_a_page_of_its_server_in_a_browser` (a page served in the sandbox: empty form, two entries, a choice that works, a choice that the page undoes, an address outside the project refused).
+
+### Instructions
+
+- All agents: a page is tried with the browser; trials run on a copy of the store or a new one, and nothing from trials stays in the project.
+- Lead: what a user does on a page is done on the page before finishing; the store is handed in as a new user should find it.
+- Verify agent: a criterion about a page is checked on that page, not by reading files, calling routes or a script of its own; say what the page must and must not show before each step; test data in the delivered store is a defect to report.
+
+### Stage 3 of the task board again: the bug was **not** caught
+
+Three check runs on the unchanged task board (request: check only, change nothing), gpt-oss:20b. All three ended "verified" although the person filter did not work.
+
+| Run | What the verify agent did | Its judgement on the person filter |
+|---|---|---|
+| 1 (`8645b76d`) | The lead set no criteria, so there was one for everything. Chose "Mia" in the browser, the board still showed everybody | confirmed, "JS filtering applies correctly" |
+| 2 (`58246d6f`), three criteria, the tool now shows `chosen now: "All"` | Chose "Mia", saw the list still on "All" | confirmed, "UI select change was not performed due to tool limitation" |
+| 3 (`363ef44c`), the tool now says: "Mia" was chosen, and the page then put the list back to "All" ... for its user this choice does nothing | Read that sentence | confirmed, "No evidence of malfunction" |
+
+So the browser tool works and was used, and the search criteria are now really checked on the page with browser steps as evidence. But gpt-oss:20b does not draw the conclusion when the page contradicts the code it has read: it trusts the code. Sonio did not change the verdict. What a reader of the report sees for that criterion is evidence that does not show the choice at all, which is the weak spot made visible, not removed.
+
+What could help, for you to decide: a stronger model for the verify agent only; or showing in the report, beside the agent's judgement, the sentences in which a tool itself reported a problem during verification (a fact from the record, not a verdict of Sonio).
+
+### Person filter fixed through Sonio
+
+Request to the lead (`4a01c162`): choosing a person does nothing, fix it; and the board must start empty. The lead changed 8 lines in `public/script.js` (it now keeps the choice when the list of persons is rebuilt) and emptied `data/tasks.json`. The verify agent checked it on the page with 12 browser steps as evidence, and its own test tasks did not end up in the project. My check in a copy, in the browser: with "Mia" chosen the board shows only Mia's tasks in all columns and the choice stays; with "PAINT" searched as well, only "Order paint" is left; the delivered store is `[]`. Merged into the project's main branch.
+
+### Decision buttons
+
+Seen in the browser on a made-up stage: project "Test stage for the decision buttons" (`91f1fae4`), with one workflow written straight into the database as finished and partly verified. The page shows "Stage 1 is finished but was not merged...", the unconfirmed criterion with the verify agent's words, and the buttons "Merge stage 1 as it is" and "Build stage 1 again". I did not click them: nothing was built in that project. Delete the project when you have seen it.
+
+### Anthropic
+
+- **Calls:** [history/anthropic-usage.md](history/anthropic-usage.md) lists every agent run on an Anthropic model: 17 runs, 182 calls, **$15.21 at list prices**. Eight early runs were recorded without cached input and are priced in full there ($5.52), so the real charge was lower. Not in the total because Sonio records no tokens for them: one answer in the Requirement Generator, failed calls that were retried, and the checks when a key was connected. Your Anthropic account page has the number that counts.
+- **Key:** searched for `sk-ant-` followed by ten or more key characters in every file of the folder (without `.venv`, `node_modules`, the database files and `tools`), in every object of the Git repository (1,046 objects, 20 commits, also unreachable ones), in `logs/` (20 MB) and the database log, and in all 253 text and JSON columns of the database. **Nothing found.** No Anthropic variable in `.env` or the environment, and no provider is connected in Sonio. Not searched: the binary files of the database itself, and anything outside `D:\AI_AGENTS`.
+
+### Tests
+
+385 backend tests passed after the tables were dropped, and 387 on the final code with the browser tool. Ruff and mypy clean (102 source files). 33 interface tests pass, tsc clean.
+
 ## 19 December 2026, morning: leftover code removed, task board built again
 
 You said: remove the rest of item 8 and build the task board again.
