@@ -143,7 +143,7 @@ _JUDGE = ToolSpec(
             },
             "calls": {
                 "type": "array",
-                "items": {"type": "string"},
+                "items": {},  # texts. A model that sends each call as an object is understood as well, see _named
                 "description": "The tool calls of this session that show it: for each one the command, address or "
                 "file, exactly as you gave it to the tool. A step in the browser is named like this: browser click 4, "
                 "browser fill 3 Mia, browser open http://127.0.0.1:3000/. The report prints them with the output that "
@@ -180,6 +180,22 @@ _NO_EVIDENCE = frozenset({"judge", "finish", "todo"})
 def _names(wanted: str, given: str) -> bool:
     """Whether an agent means this call. It may leave out a part, such as the folder it changed to first."""
     return wanted == given or (min(len(wanted), len(given)) >= 8 and (wanted in given or given in wanted))
+
+
+def _named(call: object) -> str:
+    """A call as an agent names it. Some models give the call again as an object instead of as one text."""
+    if not isinstance(call, dict):
+        return str(call).strip()
+    first = [
+        call[k] for k in ("tool", "type", "name", "command", "action", "url", "number", "text", "key") if k in call
+    ]
+    rest = [
+        v
+        for k, v in call.items()
+        if k not in ("tool", "type", "name", "command", "action", "url", "number", "text", "key")
+    ]
+    parts = [" ".join(str(x) for x in v.values()) if isinstance(v, dict) else str(v) for v in [*first, *rest]]
+    return " ".join(p for p in parts if p.strip()).strip()
 
 
 def _said(call: ToolCall) -> list[Any]:
@@ -836,7 +852,7 @@ class LeadNodes:
                     "of the tool) and `verdict`: confirmed or not_confirmed.",
                 )
             judged[number] = (verdict == "confirmed", f"Expected: {expected[:700]}\nObserved: {observed[:800]}")
-            named = [str(c) for c in given.get("calls") or [] if str(c).strip()]
+            named = [text for c in given.get("calls") or [] if (text := _named(c))]
             cited[number], unknown, made = cited_calls(self._s.db, run[0], named)
             left = sorted(numbers - judged.keys())
             text = f"Recorded. Still to judge: {left}." if left else "Recorded. All are judged."

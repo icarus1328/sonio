@@ -562,3 +562,29 @@ def test_a_step_in_the_browser_is_named_as_a_whole():
     assert _said(step) == ["browser fill 3 Mia", "fill 3 Mia"]
     assert _said(ToolCall(tool="browser", arguments={"action": "look"})) == ["browser look", "look"]
     assert _said(ToolCall(tool="run_command", arguments={"command": "dir", "seconds": 5})) == ["dir", 5]
+
+
+def test_what_a_tool_reports_as_a_problem_is_found_in_its_answer():
+    from aep.orchestration.lead import reported_problems
+
+    undone = '"Mia" was chosen, and the page then put the list back to "All". The page did that itself: x'
+    page = 'Page "T" at http://127.0.0.1:1/\n\nText of the page:\n- not a problem\n\nWhat can be used:\n[1] button: Add'
+    assert reported_problems(page) == []
+    assert reported_problems(
+        f"{undone}\n\n{page}\n\nWhat is wrong:\n- /api answers with the error 500\n- The page is empty"
+    ) == [
+        undone,
+        "/api answers with the error 500",
+        "The page is empty",
+    ]
+    assert reported_problems("") == [] and reported_problems("exit code 1") == []
+
+
+def test_a_call_named_as_an_object_is_understood():
+    from aep.orchestration.lead import _named
+
+    assert _named(" browser fill 4 Mia ") == "browser fill 4 Mia"
+    assert _named({"command": "browser fill 4", "args": "Mia"}) == "browser fill 4 Mia"
+    assert _named({"action": "fill", "number": 4, "text": "Mia"}) == "fill 4 Mia"
+    assert _named({"type": "browser", "args": {"action": "look"}}) == "browser look"
+    assert _named({}) == ""

@@ -2,6 +2,41 @@
 
 What was done, how it was tested, what failed, what is next. Newest session first.
 
+## 19 December 2026, afternoon: what makes the verify agent reject a page that does not work
+
+Your instructions: show tool-reported problems in the report; then three changes for the verify agent, with a check run after each on a copy of the board that still has the person-filter bug; qwen3.8:27b only if it still confirms. The decision-buttons project is deleted.
+
+### Tool-reported problems in the report
+
+What a tool itself said was wrong (for now: what the browser reports about a page, such as a choice that the page undid, an error in the page's code, a request that failed) is stored with the call. Both reports and the workflow page print it beside the judgement that names the call, and list the rest under "Problems that tools reported and no judgement names". Sonio shows it and changes no status.
+
+### The check runs
+
+Target: project "Task board with the person-filter bug (check target)" (`0d5c8f5f`), the board at commit `154dc9c`, before the fix. Request as before: check the three criteria of stage 3, change nothing. All on gpt-oss:20b. What counts is the first verification round; after a rejection Sonio's repair loop let the lead fix the filter on the work's branch (nothing was merged, so the target kept its bug), and later rounds judged the repaired page.
+
+| Change | Run | First round: person filter | Time of that round | Whole run |
+|---|---|---|---|---|
+| Before (three runs earlier today) | | confirmed, three times | | about 2 min |
+| 1. judge with `expected`, `observed`, `verdict` | `68963c15` | **not confirmed**. Observed: the tool's own sentence that the page put the list back to "All" | 23 s | 137 s |
+| 1. again | `4154c36a` | **not confirmed**: "selection remained All. No tasks were filtered" | 43 s | 795 s, four rounds |
+| 1 + 2. browser before code, the page is the truth | `78d606df` | **not confirmed**: "board still displays all tasks" | 46 s | 144 s |
+| 1 + 2 + 3. reasoning effort high for the verify agent | `7fcc6e78` | no judgement: stopped after reading the same file again and again | 846 s | **58 min**, five rounds, ended partly verified |
+
+- **Change 1 is what made the verify agent reject it**, in both runs. Having to quote what it saw next to what the criterion expects was enough; it quoted the browser's answer and concluded from that.
+- **Change 2** kept the rejection and changed nothing that these runs can show: the verify agent already used the browser before any code in the runs with change 1 alone.
+- **Change 3 takes effect and made things worse.** Ollama accepts the level: the same question got 310 characters of reasoning at low, 498 at medium and 1,246 to 2,235 at high, and the run is recorded with `reasoning_effort: high`. With it, the verify agent wrote 12 to 25 times as many tokens for each round, read code before the browser in every round, stalled once, and in round 2 rejected the filter four times in a form that the judge tool refused, so nothing was recorded. It is a setting for each project (`agent_efforts`) and is **off**; gpt-oss:20b stays at medium for the lead and the verify agent, as before. There is no field for it in the interface yet.
+- **qwen3.8:27b was not tried**: your condition was that the verify agent still confirms after 1 to 3, and it does not.
+- One run each (two for change 1) is little. The direction is clear for change 1 against the three earlier runs; between 1 and 2 these runs show no difference.
+
+### Found on the way
+
+- In every run the first `judge` call was refused, because gpt-oss gives each named call as an object instead of one text. At high effort that cost a whole round its judgement. The judge tool now understands both. A name without the word "browser" or with quotation marks is matched too.
+- **The repair loop ignores "change nothing".** The request said to check only; after the rejection the lead was asked to fix what the verify agent found, and did. Nothing reaches the project without a merge, but a check-only request has no way to say so. Open.
+
+### Tests
+
+389 backend tests passed on the final code; ruff and mypy clean (102 source files). 33 interface tests pass, tsc clean. New tests: tool-reported problems in a tool's answer and in both reports, a call named as an object.
+
 ## 19 December 2026, midday: old tables dropped, a browser for the agents
 
 Your instructions: back up and drop the old tables, a browser tool for every agent, no test data in delivered apps, fix the person filter through Sonio, show the decision buttons, report the Anthropic calls and check for the key.

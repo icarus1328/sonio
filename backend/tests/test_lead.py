@@ -448,6 +448,18 @@ def test_a_stage_that_is_not_confirmed_completely_waits_for_the_developer(make, 
         data = s.scalar(select(Deliverable).where(Deliverable.workflow_id == first.id)).report
     assert "**AC 1** (VERIFIED): no evidence" in render_report(data)
     assert '<strong class="open">No evidence</strong>' in render_proof(data)
+    # What a tool itself reported is printed beside the judgement, and what no judgement names is listed. Both
+    # reports only show it: the status of the criterion is the verify agent's.
+    undone = "Mia was chosen, and the page then put the list back to All."
+    call = {"tool": "browser", "input": "browser fill 4 Mia", "output": "x", "ok": True, "problems": [undone]}
+    shown = {**data, "criteria": [{**data["criteria"][0], "cited": [call]}, *data["criteria"][1:]]}
+    shown["tool_problems"] = [
+        {"tool": "browser", "input": "browser open http://127.0.0.1:1/", "problem": "/a answers 404"}
+    ]
+    for page in (render_report(shown), render_proof(shown)):
+        assert f"The tool reported a problem in this call:</strong> {undone}" in page.replace("**", "</strong>")
+        assert "Problems that tools reported and no judgement names" in page and "/a answers 404" in page
+    assert "VERIFIED" in render_report(shown).split("**AC 1**")[1][:20]
     c.workflows.accept(first.id)  # the developer decides that it is good enough: the build goes on
     with c.db.session() as s:
         second = s.scalar(select(Stage.workflow_id).where(Stage.project_id == project.id, Stage.number == 2))

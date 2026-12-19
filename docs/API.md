@@ -17,6 +17,7 @@ Errors have the form `{"error": {"code": "conflict", "message": "..."}}`. Invali
 | `GET /projects/{id}/run/programs` | What can be started: `{title, web, first}`. The play button starts those with `first`, which belong together |
 | `POST /projects/{id}/run`, `GET`, `DELETE` | Start with `{program, arguments}`; output of `?program=` since the character `?since=`, its state and address, and those of all `programs`; stop and delete the copy. Refused while work is active. Ends by itself when nobody has asked for the state for 5 minutes |
 | `POST /projects/{id}/run/input`, `/run/stop` | Send a line with `{program, text}`; stop `{program}`, or all with `null`, but keep what they saved |
+| `PATCH /projects/{id}/settings` with `agent_efforts` | How hard an agent thinks in this project, as role: level of its model, for example `{"verifier": "high"}`. Empty: as the model is set |
 | `GET /workflows/{id}` | Everything about one request: criteria, tasks, agents, commands, evidence |
 | `GET /workflows/{id}/diff` | All changes of this request |
 | `POST /workflows/{id}/pause`, `/resume`, `/cancel`, `/accept` | Control. `accept` merges into the main branch and, in an application that is built in stages, starts the next stage |
